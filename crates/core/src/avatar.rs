@@ -504,6 +504,11 @@ impl Handler<HandleNewAvatarAnimation> for SessionActor {
             return;
         };
 
+        //TODO: don't handle non-user animations yet
+        if session_agent_id != msg.0.sender_id {
+            return;
+        }
+
         let avatar = match session.avatars.get(&msg.0.sender_id) {
             Some(avatar) => {
                 if !avatar.fully_loaded {

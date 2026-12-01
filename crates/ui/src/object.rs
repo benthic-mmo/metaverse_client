@@ -192,14 +192,15 @@ pub fn check_orphaned_objects(mut scene_id_map: ResMut<SceneIDMap>, sockets: Res
                 })
                 .to_bytes();
 
-                match send_packet_to_core(&packet, &sockets) {
-                    Ok(()) => {
-                        child.last_reported = Some(Instant::now());
-                    }
-                    Err(err) => {
-                        error!("Failed to send OrphanedObject response: {err}");
-                    }
-                }
+                //TODO: no sending to core right now
+                //match send_packet_to_core(&packet, &sockets) {
+                //    Ok(()) => {
+                //        child.last_reported = Some(Instant::now());
+                //    }
+                //    Err(err) => {
+                //        error!("Failed to send OrphanedObject response: {err}");
+                //    }
+                //}
             }
 
             true
