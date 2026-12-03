@@ -178,21 +178,10 @@ async fn check_folder_version(
 }
 
 async fn delete_folder(pool: &SqlitePool, folder_id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM inventory_items WHERE folder_id = ?")
+    sqlx::query("DELETE FROM items WHERE folder_id = ?")
         .bind(folder_id.to_string())
         .execute(pool)
         .await?;
-
-    sqlx::query("DELETE FROM inventory_categories WHERE parent_folder_id = ?")
-        .bind(folder_id.to_string())
-        .execute(pool)
-        .await?;
-
-    sqlx::query("DELETE FROM inventory_folders WHERE folder_id = ?")
-        .bind(folder_id.to_string())
-        .execute(pool)
-        .await?;
-
     //TODO: delete on-disk share folder as well
 
     Ok(())

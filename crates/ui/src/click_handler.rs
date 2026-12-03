@@ -2,7 +2,7 @@ use bevy::{
     app::{App, Plugin, Update},
     ecs::{hierarchy::ChildOf, message::MessageReader, system::Query},
     picking::{
-        events::{Click, Pointer},
+        events::{Pointer, PointerClick},
         mesh_picking::MeshPickingPlugin,
     },
 };
@@ -19,7 +19,7 @@ impl Plugin for ClickHandlerPlugin {
 }
 
 fn handle_clicks(
-    mut events: MessageReader<Pointer<Click>>,
+    mut events: MessageReader<PointerClick>,
     objects: Query<&ObjectData>,
     parents: Query<&ChildOf>,
 ) {

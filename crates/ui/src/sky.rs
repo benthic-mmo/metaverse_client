@@ -8,9 +8,9 @@ use bevy::light::light_consts::lux;
 use bevy::light::{
     Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, SunDisk, VolumetricFog,
 };
-use bevy::math::cubic_splines::LinearSpline;
 use bevy::pbr::{AtmosphereSettings, DefaultOpaqueRendererMethod, ScreenSpaceReflections};
 use bevy::prelude::*;
+use bevy_curve::LinearSpline;
 use bevy_post_process::auto_exposure::{
     AutoExposure, AutoExposureCompensationCurve, AutoExposurePlugin,
 };

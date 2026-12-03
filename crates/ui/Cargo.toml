@@ -20,7 +20,7 @@ benthic_protocol.workspace = true
 metaverse_avatar.workspace = true 
 
 #disable sound for bevy
-bevy = { version="0.19.0", default-features = false, features = [
+bevy = { version="0.20.0", default-features = false, features = [
     "bevy_animation",
     "bevy_winit",
     "bevy_gltf",
@@ -40,18 +40,20 @@ bevy = { version="0.19.0", default-features = false, features = [
     "zstd_rust",
     "png",
     "jpeg",
-    "ktx2"
+    "ktx2",
+    "mesh_picking"
 ]}
 accesskit = "0.25.0"
 bevy_heightmap = "0.19.0"
-bevy_post_process = "0.19.1"
-bevy_world_serialization = "0.19.1"
-bevy-inspector-egui = "0.37.0"
-bevy_gizmos = "0.19.1"
+bevy_post_process = "0.20.0"
+bevy_world_serialization = "0.20.1"
+bevy-inspector-egui = "0.38.0"
+bevy_gizmos = "0.20.0"
 keyring = { version = "4.2.0", features = ["apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store"] }
 egui = "0.36.2"
-bevy_gltf = { version = "0.19", features = ["bevy_animation"] }
-bevy_egui = "0.42.0"
+bevy_gltf = { version = "0.20", features = ["bevy_animation"] }
+bevy_egui = "0.43.0"
+bevy_curve = "0.20"
 
 actix-rt.workspace = true 
 bevy_panorbit_camera = {workspace=true, features=["bevy_egui"]}

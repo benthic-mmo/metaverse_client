@@ -6,6 +6,7 @@ use crate::{
 use log::warn;
 use metaverse_avatar::avatar::Avatar;
 use serde::Deserialize;
+use sqlx::SqlitePool;
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -119,7 +120,7 @@ impl AvatarCache {
             .await
             .map_err(|error| OutfitError::InventoryRetrieve { error })?;
 
-        let current_outfit_version = match get_current_outfit_version(&self.db).await {
+        let current_outfit_version = match inventory.get_current_outfit_version().await {
             Ok(version) => version,
             Err(error) => {
                 warn!("Failed to get current outfit version: {:?}", error);
@@ -192,32 +193,6 @@ async fn get_avatar(db: &Surreal<Db>, agent_id: Uuid) -> Result<Avatar, Inventor
         .ok_or_else(|| InventoryError::CacheMiss("Avatar data not found".to_string()))?;
 
     Ok(serde_json::from_str(&data)?)
-}
-
-/// Retrieve the current outfit folder's version.
-async fn get_current_outfit_version(db: &Surreal<Db>) -> Result<i32, InventoryError> {
-    let mut response = db
-        .query("SELECT id FROM categories WHERE name = 'Current Outfit' LIMIT 1")
-        .await?;
-
-    let mut rows: Vec<CategoryRow> = response.check()?.take(0)?;
-
-    let category = rows.pop().ok_or_else(|| {
-        InventoryError::CacheMiss("Current Outfit category not found".to_string())
-    })?;
-
-    let mut response = db
-        .query("SELECT version FROM folders WHERE id = $id LIMIT 1")
-        .bind(("id", category.id))
-        .await?;
-
-    let mut rows: Vec<FolderVersionRow> = response.check()?.take(0)?;
-
-    let folder = rows
-        .pop()
-        .ok_or_else(|| InventoryError::CacheMiss("Current Outfit folder not found".to_string()))?;
-
-    Ok(folder.version)
 }
 
 /// Retrieve the cached avatar's outfit version.
