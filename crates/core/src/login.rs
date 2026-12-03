@@ -194,7 +194,7 @@ pub(crate) async fn handle_login(
             }
         }
         Err(e) => {
-            error!("{:?}", e)
+            error!("Capability request failed with: {:?}", e)
         }
     };
 

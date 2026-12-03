@@ -96,4 +96,26 @@ impl Inventory {
 
         Ok(map.into_values().collect())
     }
+
+    /// Retrieve the current outfit folder's version.
+    pub async fn get_current_outfit_version(&self) -> Result<i32, InventoryError> {
+        let folder_id: String =
+            sqlx::query_scalar("SELECT id FROM categories WHERE name = ? LIMIT 1")
+                .bind("Current Outfit")
+                .fetch_optional(&self.db)
+                .await?
+                .ok_or_else(|| {
+                    InventoryError::CacheMiss("Current Outfit folder not found".to_string())
+                })?;
+
+        let version: i32 = sqlx::query_scalar("SELECT version FROM folders WHERE id = ? LIMIT 1")
+            .bind(&folder_id)
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or_else(|| {
+                InventoryError::CacheMiss("Current Outfit version not found".to_string())
+            })?;
+
+        Ok(version)
+    }
 }
