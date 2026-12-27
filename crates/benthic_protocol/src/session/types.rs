@@ -5,11 +5,18 @@ use uuid::Uuid;
 
 use crate::session::storage::BenthicDirs;
 
+/// Global static context used by the whole core.
+/// OnceLock is used since it should not change after it is set, and once it is set it should be
+/// assumed to exist.
 #[derive(Debug, Clone)]
 pub struct SessionContext {
+    /// ID of the session, retrieved from LoginResponse
     pub session_id: OnceLock<Uuid>,
+    /// ID of the current session's agent ID, retrieved from the LoginResponse
     pub agent_id: OnceLock<Uuid>,
+    /// Address of the server
     pub address: OnceLock<String>,
+    /// URL to retrieve capabilities from
     pub seed_capability_url: OnceLock<String>,
     /// root of the benthic share dir.
     /// Used by the project to determine the base directory for written files.
@@ -17,6 +24,7 @@ pub struct SessionContext {
     pub dirs: BenthicDirs,
 }
 impl SessionContext {
+    /// Create a new SessionContext, using the provided BenthicDirs object
     pub fn new(dirs: BenthicDirs) -> Self {
         Self {
             session_id: OnceLock::new(),

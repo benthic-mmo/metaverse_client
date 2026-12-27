@@ -17,6 +17,8 @@
 //! This crate is under active development, and is not suitable for production use. APIs may change
 //! frequently, and many protocol features are currently unimplemented.
 #![warn(missing_docs)]
+/// Handles creating internal actors for handling threads
+pub mod actors;
 /// Handles mailbox events to do with handling avatars
 pub mod avatar;
 /// Handles mailbox events required for establishing viewer capabilities
@@ -27,21 +29,18 @@ pub mod environment;
 pub mod errors;
 /// Handles mailbox events for handling and updating inventory
 pub mod inventory;
+/// Handles logging in
+pub mod login;
 /// Handles mailbox events for retrieving and rendering objects
 pub mod objects;
 /// Handles mailbox events required for opening and maintaining the session
 pub mod session;
 /// handles packet sending between UI and core, and core and server
 pub mod transport;
-
-pub mod actors;
-
-pub mod login;
-
+/// Handles messages for interactions with the UI
 pub mod ui_interactions;
 
 use glam::Quat;
-
 /// Global constant coordinate conversion.
 /// this converts the y-up opensim space into z-up benthic space.
 /// this allows for easy use in things like Bevy and Godot.

@@ -749,6 +749,7 @@ impl Default for ExtraParams {
 }
 
 impl ExtraParams {
+    /// Parse an object update from bytes
     /// This has to return a usize, because of the weird way compressed object
     /// update packets store their extra_params field.
     pub fn from_bytes(bytes: &[u8]) -> Result<(Vec<Self>, u64), ParseError> {
@@ -791,6 +792,7 @@ impl ExtraParams {
         Ok((extra_params, cursor.position() - start))
     }
 
+    /// Parses an ObjectUpdate from LLSD
     pub fn from_llsd(val: &LLSDValue) -> Result<Vec<Self>, ParseError> {
         let bytes = match val {
             LLSDValue::Binary(b) => b.clone(),

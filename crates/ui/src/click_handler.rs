@@ -1,10 +1,7 @@
 use bevy::{
     app::{App, Plugin, Update},
     ecs::{hierarchy::ChildOf, message::MessageReader, system::Query},
-    picking::{
-        events::{Pointer, PointerClick},
-        mesh_picking::MeshPickingPlugin,
-    },
+    picking::{events::PointerClick, mesh_picking::MeshPickingPlugin},
 };
 
 use crate::object::ObjectData;

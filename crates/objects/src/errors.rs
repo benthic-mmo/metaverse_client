@@ -1,4 +1,4 @@
-use awc::{cookie::time::Error, error::PayloadError};
+use awc::error::PayloadError;
 use benthic_protocol::errors::ProtocolSessionError;
 use metaverse_mesh::errors::MetaverseMeshError;
 use metaverse_messages::{errors::ParseError, http::capabilities::Capability};
@@ -10,9 +10,11 @@ use crate::errors;
 /// Errors that can occur when building meshes for metaverse assets
 #[derive(Debug, thiserror::Error)]
 pub enum MeshBuildError {
+    /// Wrapper for SerdeErrors created when building meshes
     #[error("Serde Errror: {0}")]
     SerdeError(#[from] serde_json::Error),
 
+    /// Wrapper for IO errors created when building meshes
     #[error("Serde Error: {0}")]
     IOError(#[from] std::io::Error),
 
@@ -36,19 +38,27 @@ pub enum MeshBuildError {
     #[error("Failed to download: {0}")]
     DownloadError(#[from] DownloadError),
 
+    /// Avatar contained no data. This should never happen.
     #[error("Avatar data is empty. This should never happen and is a bug.")]
     EmptyAvatarData,
 
-    #[error("Avatar: {agent} not found in session. This should never happen.")]
-    AvatarNotFound { agent: Uuid },
+    /// Avatar not found in session. This should never happen and is a bug.
+    #[error("Avatar: {agent} not found in session. This should never happen, and is a bug.")]
+    AvatarNotFound {
+        /// Agent ID of the missing avatar
+        /// TODO: this should be an AgentId and not an untyped UUID
+        agent: Uuid,
+    },
 }
 
 /// Errors that can occur when downloading assets from the endpoint  
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
+    /// KTXT2 encoding failed
     #[error("KTX encoding failed: {0}")]
     Ktx(#[from] ktx::ErrorCode),
 
+    /// Deserialization failed
     #[error("Deserialize error {0}")]
     Deserialize(String),
 
@@ -59,9 +69,11 @@ pub enum DownloadError {
         capability: Capability,
     },
 
+    /// Parsing a material failed
     #[error("Material parse failed: {0}")]
     MaterialParse(#[from] benthic_protocol::errors::ProtocolParseError),
 
+    /// Asset dependency resolution failed
     #[error("Asset dependency resolution failed: {0}")]
     DependencyFailure(String),
 
@@ -115,6 +127,7 @@ pub enum DownloadError {
     #[error("Parse Error: {0}")]
     ParseError(#[from] ParseError),
 
+    /// Parsing LLSD failed. Wraps serde_llsd_benthic's ParseErrors
     #[error("Parse Error:{0}")]
     BenthicLLSDParseError(#[from] serde_llsd_benthic::errors::ParseError),
 
@@ -186,8 +199,12 @@ pub enum DownloadError {
 
     /// this failure is trigered when a download is in progress, but the sender has disappeared.
     #[error("Filesystem faiure {error}")]
-    FileSystemError { error: ProtocolSessionError },
+    FileSystemError {
+        /// Wrapped ProtocolSessionError
+        error: ProtocolSessionError,
+    },
 
+    /// Missing capabiliy endpoint
     #[error("Endpoint missing")]
     MissingEndpoint,
 }
@@ -229,6 +246,7 @@ pub enum ObjectUpdateError {
     #[error("Inventory error: {0}")]
     InventoryError(#[from] InventoryError),
 
+    /// Wrapper for bincode decode errors
     #[error("Bincode error: {0}")]
     BincodeError(#[from] bincode::error::DecodeError),
 

@@ -1,18 +1,17 @@
+use crate::core_plugin::MeshUpdateEvent;
 use crate::mesh::BenthicMeshPlugin;
 use crate::plugin::Sockets;
-use crate::{core_plugin::MeshUpdateEvent, plugin::send_packet_to_core};
 use benthic_protocol::messages::{
     simulator::orphan_objects::OrphanedObject, ui_protocol::UIResponse,
 };
 use bevy::asset::io::AssetSourceId;
 use bevy::asset::{AssetPath, LoadState, RecursiveDependencyLoadState};
-use bevy::diagnostic::DiagnosticsStore;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy_gltf::GltfAssetLabel;
 use bevy_world_serialization::WorldAssetRoot;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 pub struct BenthicObjectPlugin;
@@ -163,7 +162,8 @@ pub fn handle_mesh_update(
     }
 }
 
-pub fn check_orphaned_objects(mut scene_id_map: ResMut<SceneIDMap>, sockets: Res<Sockets>) {
+/// TODO: This does not work as intended. This crashes the viewer if this is turned on
+pub fn check_orphaned_objects(mut scene_id_map: ResMut<SceneIDMap>, _sockets: Res<Sockets>) {
     let timeout = Duration::from_secs(20 * 60);
     let report_interval = Duration::from_secs(10);
 
@@ -186,7 +186,7 @@ pub fn check_orphaned_objects(mut scene_id_map: ResMut<SceneIDMap>, sockets: Res
                     .last_reported
                     .is_none_or(|last| last.elapsed() >= report_interval)
             {
-                let packet = UIResponse::new_orphaned_object(OrphanedObject {
+                let _packet = UIResponse::new_orphaned_object(OrphanedObject {
                     local_id: child.scene_id,
                     parent_id: *parent_id,
                 })

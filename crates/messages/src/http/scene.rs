@@ -1,6 +1,6 @@
 use crate::errors::SceneObjectParseError;
 use crate::parse;
-use crate::udp::object::object_update::{ExtraParams, MaterialsData, SculptData};
+use crate::udp::object::object_update::{ExtraParams, MaterialsData};
 use crate::udp::object::util::ObjectUpdateData;
 use crate::utils::path::{HollowShape, PathCurve, ProfileShape};
 use crate::utils::prim_flags::PrimFlags;

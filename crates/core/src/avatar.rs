@@ -38,12 +38,22 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
 
+/// Handles an ObjectUpdate belonging to an avatar
+///
+/// This handles avatar object updates, differentiating between avatar updates for the user and
+/// non-user updates. This creates new avatar objects, adds them to the session and handles caching.
+///
+/// # Cause
+/// Avatar object update received from the UDP socket
+///
+/// # Effects
+/// - adds the avatar object to the cache for later handling
 #[derive(Message, Clone, Debug)]
 #[rtype(result = "()")]
 pub struct AvatarObjectUpdate {
     /// ID of the avatar
     pub id: Uuid,
-
+    /// scene-local ID of the object
     pub local_id: u32,
     /// Position in space of the avatar
     pub position: Vec3,
@@ -81,6 +91,15 @@ impl Handler<AvatarObjectUpdate> for SessionActor {
     }
 }
 
+/// Handles an avatar object belonging specifically to the current user.
+/// these get special-cased .
+///
+/// # Cause
+/// [AvatarObjectUpdate]
+///
+/// # Effects
+/// - [CameraPosition] sent to UI
+/// - [ProcessUserUpdate] dispatched
 #[derive(Message, Clone, Debug)]
 #[rtype(result = "()")]
 pub struct UserAvatarObjectUpdate(AvatarObjectUpdate);
@@ -128,22 +147,38 @@ impl Handler<UserAvatarObjectUpdate> for SessionActor {
                 rate_limiter: self.rate_limiter.clone(),
                 cache: self.cache.clone(),
             });
-        } else {
-            return;
-        }
+        };
     }
 }
 
+/// Processes an update to the user avatar.
+/// this is special-cased.
+///
+/// # Cause
+/// [UserAvatarObjectUpdate]
+///
+/// # Effects
+/// - [LoadFromCache] sent to UI
+/// - [SetOutfitSize] sent
+/// - If the object is not a mesh, [AddNonMeshToAvatar] is dispatched
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ProcessUserUpdate {
+    /// The avatar object update to process
     pub avatar_update: AvatarObjectUpdate,
+    /// The session's agent ID
     pub session_agent_id: Uuid,
+    /// The ID of the folder of the current outfit
     pub current_outfit_id: Uuid,
+    /// The endpoint to retrieve items from
     pub endpoint: String,
+    /// The directory structure of the cache
     pub dirs: BenthicDirs,
+    /// The inventory sqlite cache
     pub inventory: Inventory,
+    /// The global http rate limiter
     pub rate_limiter: Arc<RateLimiter>,
+    /// The surrealdb cache
     pub cache: Cache,
 }
 impl Handler<ProcessUserUpdate> for InteractionActor {
@@ -192,13 +227,6 @@ impl Handler<ProcessUserUpdate> for InteractionActor {
 
                 let agent = AgentId(agent_id);
                 let dirs = msg.dirs.clone();
-                let asset_dir = match dirs.ensure_agent_dir(agent) {
-                    Ok(path) => path,
-                    Err(e) => {
-                        error!("Failed to create avatar asset directory: {e}");
-                        return;
-                    }
-                };
 
                 let mut scenes = Vec::new();
                 for item in outfit_items {
@@ -286,6 +314,7 @@ impl Handler<ProcessUserUpdate> for InteractionActor {
         );
     }
 }
+
 /// Adds an object to the avatar's outfit list
 ///
 /// This updates the in-memory struct containing each player's avatar data, and updates
@@ -330,15 +359,21 @@ impl Handler<AddObjectToAvatar> for SessionActor {
     }
 }
 
+/// Handle adding non-mesh objects to an avatar
+/// this includes things like scripts
+/// TODO: implement this
+#[allow(unused)]
 #[derive(Debug, Message)]
 #[rtype(result = "()")]
 pub struct AddNonMeshToAvatar {
+    /// Type of the object
     object_type: ObjectType,
+    /// Agent ID to attach to
     agent_id: Uuid,
 }
 impl Handler<AddNonMeshToAvatar> for SessionActor {
     type Result = ();
-    fn handle(&mut self, msg: AddNonMeshToAvatar, ctx: &mut Self::Context) {
+    fn handle(&mut self, _msg: AddNonMeshToAvatar, _ctx: &mut Self::Context) {
         //TODO: hande this.
     }
 }
@@ -613,7 +648,6 @@ impl Handler<RenderAvatar> for SessionActor {
             && let Some(interaction_actor) = self.interaction_actor.clone()
         {
             avatar.used_joints = msg.skeleton;
-            let addr = ctx.address();
 
             interaction_actor.do_send(SendUIMessage {
                 ui_message: UIMessage::new_avatar_update(msg.message),

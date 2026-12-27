@@ -26,6 +26,23 @@ use std::path::PathBuf;
 use tokio::sync::watch::{self};
 use uuid::Uuid;
 
+/// Data required to render an object attached to an avatar
+///
+///
+#[derive(Debug, Clone)]
+pub struct AvatarObjectData {
+    /// JSON path to the object information cached on-disk
+    pub json_path: PathBuf,
+    /// Asset ID of the object
+    pub asset_id: Uuid,
+    /// Agent ID it is attached to
+    pub agent_id: Uuid,
+    /// Common metadata containing parent ID, transforms, etc.
+    pub object_info: ObjectInstanceInfo,
+    /// Skeleton information contained within the object
+    pub skeleton_update: Option<Skeleton>,
+}
+
 /// Data required to render a mesh for an instance of an object
 ///
 /// RenderMeshData objects are special in that they can wait until the mesh is finished downloading
@@ -73,17 +90,8 @@ pub enum ObjectUpdateAction {
     GenerateFromRenderObject(RenderObjectJSONData),
     /// Handle an object not in the cache
     HandleCacheMiss((CacheMissType, u32)),
-
+    /// Handle an object update that contains avatar data
     AvatarObject(AvatarObjectData),
-}
-
-#[derive(Debug, Clone)]
-pub struct AvatarObjectData {
-    pub json_path: PathBuf,
-    pub asset_id: Uuid,
-    pub agent_id: Uuid,
-    pub object_info: ObjectInstanceInfo,
-    pub skeleton_update: Option<Skeleton>,
 }
 
 /// Handles object update cached.
@@ -154,23 +162,29 @@ pub async fn object_update_cached(
     Ok(cache_results)
 }
 
+/// Creates a common interface for retrieving data from object udates
 pub trait UpdateData: Serialize {
+    /// Retrieve the common object metadata
     fn object_info(&self) -> &ObjectInstanceInfo;
+    /// Retrieve the crc of the object
     fn crc(&self) -> u32;
+    /// Retrieve the reigon ID the object belongs to
     fn region_id(&self) -> &str;
+    /// Retrieve the type of the object
     fn object_type(&self) -> ObjectType;
-
+    /// Retrieve which avatar attach point the object is attached to
     fn attach_point(&self) -> AttachPoint;
+    /// Retrieve the object's attachment-specific data
     fn avatar_attachment(&self) -> Option<&AvatarAttachment>;
-
+    /// helper for retrieving an update's position
     fn position(&self) -> Vec3 {
         self.object_info().position
     }
-
+    /// Helper for retrieivng an object's rotation
     fn rotation(&self) -> glam::Quat {
         self.object_info().rotation
     }
-
+    /// Helper for retrieving an object's scale
     fn scale(&self) -> Vec3 {
         self.object_info().scale
     }
@@ -195,11 +209,11 @@ pub struct MeshObjectData {
     pub texture_animation: Option<TextureAnimation>,
     /// Number of times this object has failed to download
     pub retry_count: u32,
-
+    /// Data for an object's PBR materials
     pub pbr_materials: Option<MaterialsData>,
-
+    /// Information for how the object is attached to an avatar
     pub avatar_attachment: Option<AvatarAttachment>,
-
+    /// Attachment point that the object is attached to on an avatar
     pub attach_point: AttachPoint,
 }
 
@@ -216,11 +230,11 @@ pub struct ParametricPrimData {
     pub path_data: PrimPath,
     /// How many times this object has been retried
     pub retry_count: u32,
-
+    /// Data for an object's PBR materials
     pub pbr_materials: Option<MaterialsData>,
-
+    /// Information for how the object is attached to an avatar
     pub avatar_attachment: Option<AvatarAttachment>,
-
+    /// Attachment point that the object is attached to on an avatar
     pub attach_point: AttachPoint,
 }
 
@@ -241,28 +255,40 @@ pub struct SculptObjectData {
     pub region_id: String,
     /// how many times this object has been retried
     pub retry_count: u32,
-
+    /// Data for an object's PBR materials
     pub pbr_materials: Option<MaterialsData>,
-
+    /// Information for how the object is attached to an avatar
     pub avatar_attachment: Option<AvatarAttachment>,
-
+    /// Attachment point that the object is attached to on an avatar
     pub attach_point: AttachPoint,
 }
 
+/// Attachment information for how the object is attached to an avatar
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AvatarAttachment {
+    /// The agent ID the object is attached to
     pub agent_id: Uuid,
+    /// The information for how the object is attached
     pub attachment: AttachmentData,
 }
 
+/// Enum to differentiate mesh, sculpt and prim Cached object update types
+/// this is used for re-handing orphanded objects, and ensuring non-user avatar objects get properly
+/// attached.
+///
+/// TODO: this sucks. This needs refactoring badly
 #[derive(Debug, Serialize, Deserialize)]
 pub enum CachedObjectUpdateType {
+    /// The cached object is a Mesh
     Mesh(MeshObjectData),
+    /// The cached object is a Sculpt  
     Sculpt(SculptObjectData),
+    /// The cached object is a parametric prim
     Prim(ParametricPrimData),
 }
 
 impl CachedObjectUpdateType {
+    /// Retrieves the attachment point of the object
     pub fn attach_point(&self) -> AttachPoint {
         match self {
             Self::Mesh(u) => u.attach_point,
@@ -270,6 +296,7 @@ impl CachedObjectUpdateType {
             Self::Prim(u) => u.attach_point,
         }
     }
+    /// Retrieves the position of the object
     pub fn position(&self) -> Vec3 {
         match self {
             Self::Mesh(update) => update.object_info.position,
@@ -277,7 +304,7 @@ impl CachedObjectUpdateType {
             Self::Prim(update) => update.object_info.position,
         }
     }
-
+    /// Retrieves the rotation of the object
     pub fn rotation(&self) -> glam::Quat {
         match self {
             Self::Mesh(update) => update.object_info.rotation,
@@ -286,6 +313,7 @@ impl CachedObjectUpdateType {
         }
     }
 
+    /// Retrieves the scale of the object
     pub fn scale(&self) -> Vec3 {
         match self {
             Self::Mesh(update) => update.object_info.scale,
@@ -294,6 +322,7 @@ impl CachedObjectUpdateType {
         }
     }
 
+    /// Retrieves the common object info of the object
     pub fn object_info(&self) -> &ObjectInstanceInfo {
         match self {
             Self::Mesh(update) => &update.object_info,
@@ -302,6 +331,7 @@ impl CachedObjectUpdateType {
         }
     }
 
+    /// Retrieves the CRC of the object
     pub fn crc(&self) -> u32 {
         match self {
             Self::Mesh(update) => update.crc,
@@ -310,6 +340,7 @@ impl CachedObjectUpdateType {
         }
     }
 
+    /// Retrieves the region_id of the object
     pub fn region_id(&self) -> String {
         match self {
             Self::Mesh(update) => update.region_id.clone(),
@@ -318,6 +349,8 @@ impl CachedObjectUpdateType {
         }
     }
 
+    /// Retrieves the type of the object.
+    /// for meshes these are the object type, but for sculpts and prims they are just Prims
     pub fn object_type(&self) -> ObjectType {
         match self {
             Self::Mesh(update) => update.object_type,
