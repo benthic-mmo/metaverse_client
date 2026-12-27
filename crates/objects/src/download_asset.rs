@@ -1,9 +1,6 @@
 use crate::errors::DownloadError;
-use crate::utils::create_mesh_render_object;
 use awc::Client;
 use benthic_default_asset_converter::default_texture_path;
-use benthic_protocol::avatar::types::AttachmentData;
-use benthic_protocol::objects::types::RenderObject;
 use benthic_protocol::session::rate_limiter::RateLimiter;
 use benthic_protocol::session::storage::{BenthicDirs, cache_enabled};
 use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba};
@@ -26,6 +23,8 @@ use uuid::Uuid;
 /// - `asset_type`: Asset type used to construct the viewerasset request, such as "texture", or "mesh"
 /// - `asset_id` : ID of the asset to retrieve
 /// - `server_endpoint`: URL of the capability endpoint to make the request on
+/// - `client`: The HTTP client to make the request on
+/// - `rate_limiter`: The rate limiter to prevent excessive requests
 ///
 /// #Errors
 /// - returns ['DownloadError'] if the request fails.
@@ -74,10 +73,18 @@ pub async fn download_asset(
 
 /// Downloads a mesh and writes the raw bytes to disk
 ///
-/// Parameters
+/// # Parameters
 /// - `asset_id`: The asset ID of the mesh to receive
 /// - `server_endpoint`: the server endpoint URL to send the request to
 /// - `out_path`: The path to store the resulting bytes
+/// - `client`: The HTTP client to make the request on
+/// - `rate_limiter`: The rate limiter to prevent excessive requests
+///
+/// #Errors
+/// - returns ['DownloadError'] if the request fails.
+///
+/// # Side Effects
+/// [Storage: Filesystem]
 pub async fn download_mesh(
     asset_id: Uuid,
     server_endpoint: &str,
@@ -100,10 +107,18 @@ pub async fn download_mesh(
 
 /// Downloads a material and writes the raw bytes to disk
 ///
-/// Parameters
+/// # Parameters
 /// - `asset_id`: The asset ID of the mesh to receive
 /// - `server_endpoint`: the server endpoint URL to send the request to
 /// - `out_path`: The path to store the resulting bytes
+/// - `client`: The HTTP client to make the request on
+/// - `rate_limiter`: The rate limiter to prevent excessive requests
+///
+/// #Errors
+/// - returns ['DownloadError'] if the request fails.
+///
+/// # Side Effects
+/// [Storage: Filesystem]
 pub async fn download_material(
     asset_id: Uuid,
     server_endpoint: &str,
@@ -124,6 +139,20 @@ pub async fn download_material(
     Ok(())
 }
 
+/// Downloads an object's data and writes the raw bytes to disk
+///
+/// # Parameters
+/// - `asset_id`: The asset ID of the mesh to receive
+/// - `server_endpoint`: the server endpoint URL to send the request to
+/// - `out_path`: The path to store the resulting bytes
+/// - `client`: The HTTP client to make the request on
+/// - `rate_limiter`: The rate limiter to prevent excessive requests
+///
+/// #Errors
+/// - returns ['DownloadError'] if the request fails.
+///
+/// # Side Effects
+/// [Storage: Filesystem]
 pub async fn download_object(
     asset_id: Uuid,
     server_endpoint: &str,
@@ -153,6 +182,8 @@ pub async fn download_object(
 /// - `asset_id`: The asset ID of the texture to retrieve
 /// - `server_endpoint`: The server endpoint URL to send the request to
 /// - `out_path`: The path to store the resulting image
+/// - `client`: The HTTP client to make the request on
+/// - `rate_limiter`: The rate limiter to prevent excessive requests
 ///
 /// #Errors
 /// - returns [DownloadError] if the asset download fails, or the image cannot be decoded.
@@ -215,6 +246,8 @@ pub async fn download_texture(
 /// - `texture`: TextureEntries object that contains the per-face texture information. If this is
 ///   None, the only value added will be the default texture to the default path.
 /// - `server_endpoint`: URL of the capability endpoint to request
+/// - `client`: The HTTP client to make the request on
+/// - `rate_limiter`: The rate limiter to prevent excessive requests
 ///
 /// #Errors
 /// - Returns [DownloadError] if downloads fail

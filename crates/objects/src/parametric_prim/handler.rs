@@ -68,7 +68,7 @@ pub async fn handle_parametric_prim_object(
     })])
 }
 
-// TODO: IMPLEMENT THIS
+/// TODO: IMPLEMENT THIS
 pub async fn handle_parametric_prim_avatar_object() {}
 
 fn build_render_object(

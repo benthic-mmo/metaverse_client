@@ -38,6 +38,7 @@ use tokio::{net::UdpSocket, time::Duration};
 #[derive(Debug, Message)]
 #[rtype(result = "()")]
 pub struct StartSession {
+    /// Local IP of the running core
     pub local_ip: IpAddr,
 }
 impl Handler<StartSession> for InteractionActor {
@@ -81,12 +82,17 @@ impl Handler<StartSession> for InteractionActor {
         }
     }
 }
+
+/// Message used for attaching the session to the three different threads
+///
+/// # Cause
+/// -  handle_login(). This attaches the main session to the interaction actor.
 #[derive(Debug, Message)]
 #[rtype(result = "()")]
 pub struct AttachSession {
+    /// The session object used by the main session
     pub session: Session<Capability, Avatar, Land, Inventory>,
 }
-
 impl Handler<AttachSession> for SessionActor {
     type Result = ();
     fn handle(&mut self, msg: AttachSession, _ctx: &mut Self::Context) -> Self::Result {
@@ -134,7 +140,7 @@ pub struct SendAckList {}
 impl Handler<SendAckList> for InteractionActor {
     type Result = ();
     fn handle(&mut self, _: SendAckList, ctx: &mut Self::Context) -> Self::Result {
-        let Some(address) = self.session_context.address.get().clone() else {
+        let Some(address) = self.session_context.address.get() else {
             return;
         };
         // send ack directly to the server

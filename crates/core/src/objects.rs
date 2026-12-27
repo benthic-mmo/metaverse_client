@@ -792,6 +792,13 @@ async fn try_attach_to_avatar(
     })
 }
 
+/// Message used for retrieving orphaned objects from the UI.
+///
+/// TODO: currently this does not work as intended.
+/// this is gets orphaned objects from the UI and then re-schedules them for handling
+///
+/// # Cause
+/// - [OrphanedObject] packet comes in from the UI
 #[derive(Debug, Message)]
 #[rtype(result = "()")]
 pub struct HandleOrphanedObject(pub OrphanedObject);
@@ -870,7 +877,20 @@ fn reschedule_orphan(
     println!("Rescheduled orphan {orphan_id}");
 }
 
-// creates something to await on
+/// Resolves an asset key to a filesystem path
+/// This sends a [GetAsset] to the session actor, and waits until it returns.
+/// Three things can happen
+///
+/// - The asset is already cached: the actor responds with
+///   [`AssetRequest::Ready`] and the path is returned immediately.
+/// - The asset must be downloaded: the actor responds with
+///   [`AssetRequest::Pending`], carrying a watch receiver that reports
+///   progress. This function then awaits that receiver until it reaches
+///   [`DownloadState::Complete`] or [`DownloadState::Failed`].
+///
+/// TODO: Errors need to be handled correctly and not return a string
+/// # Errors
+/// - If the download fails, it returns an error string.
 pub async fn resolve_asset(addr: Addr<SessionActor>, key: AssetKey) -> Result<PathBuf, String> {
     let request = addr
         .send(GetAsset(key))
@@ -941,7 +961,7 @@ impl Handler<GetAsset> for SessionActor {
         Box::pin(async move {
             let asset_path = match asset_key {
                 AssetKey::Mesh(mesh_id) => {
-                    let object_id = ObjectId::new(mesh_id);
+                    let object_id = ObjectId(mesh_id);
 
                     dirs.ensure_object_dir(object_id)
                         .map_err(|e| e.to_string())?;
@@ -1207,7 +1227,7 @@ async fn face_textures_or_fallback(
             Ok(path) => {
                 paths.insert(face, path);
             }
-            Err(e) => {
+            Err(_) => {
                 paths.insert(face, default_texture_path());
             }
         }

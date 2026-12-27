@@ -13,19 +13,20 @@ use surrealdb::{
     Surreal,
     engine::local::{Db, Mem},
 };
-use tokio::sync::mpsc::{self, Sender};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 /// Inventory database.
 ///
-/// Inventory data remains in SQLite.
+/// Inventory data is stored in SQLite
 #[derive(Debug, Clone)]
 pub struct Inventory {
+    /// The pool of SQLite DB connections
     pub db: SqlitePool,
 }
 
 impl Inventory {
+    /// Create a new SqlitePool
     pub fn new(db: SqlitePool) -> Self {
         Self { db }
     }
@@ -36,12 +37,14 @@ impl Inventory {
 /// Avatar and object cache data are stored in SurrealDB.
 #[derive(Debug, Clone)]
 pub struct Cache {
+    /// The cache containing avatar entities and objects
     pub avatar: AvatarCache,
+    /// The cache containing in-world objects
     pub object: ObjectCache,
 }
 
 impl Cache {
-    /// Creates both caches and the shared operation queue.
+    /// Creates both caches.
     pub fn new(db: Surreal<Db>) -> Self {
         let cache = Self {
             avatar: AvatarCache { db: db.clone() },
@@ -51,6 +54,13 @@ impl Cache {
     }
 }
 
+/// Initializes sqlite on disk and runs migrations at the path provided.
+///
+/// # Returns:
+/// - The SQLtie pool
+///
+/// # Errors:
+/// returns an [InventoryError] on failure
 pub async fn init_sqlite(path: PathBuf) -> Result<SqlitePool, InventoryError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -73,6 +83,13 @@ pub async fn init_sqlite(path: PathBuf) -> Result<SqlitePool, InventoryError> {
     Ok(pool)
 }
 
+/// Initilize surreal and construct the in-memory cache
+///
+/// # Returns:
+/// - The SurrealDB pool
+///
+/// # Errors:
+/// Returns an [InventoryError] on failure
 pub async fn init_surreal() -> Result<Surreal<Db>, InventoryError> {
     info!("SurrealDB: creating in-memory database");
 
@@ -89,10 +106,12 @@ pub async fn init_surreal() -> Result<Surreal<Db>, InventoryError> {
 }
 /// Initialize both databases and construct the cache.
 ///
-/// Returns:
+/// # Returns:
 /// - Inventory: SQLite inventory database
 /// - Cache: SurrealDB avatar/object cache
-/// - Receiver: shared cache operation queue
+///
+/// # Errors:
+/// Throws an [InventoryError] if initilaization fails  
 pub async fn init_databases(inventory_path: PathBuf) -> Result<(Inventory, Cache), InventoryError> {
     let sqlite = init_sqlite(inventory_path).await?;
     let surreal = init_surreal().await?;

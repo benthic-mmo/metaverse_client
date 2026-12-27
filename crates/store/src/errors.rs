@@ -58,9 +58,11 @@ pub enum OutfitError {
 /// Errors that can arise fom sqlite inventory handling issues
 #[derive(Error, Debug)]
 pub enum InventoryError {
+    /// Surreal DB operation failed
     #[error("Surreal error: {0}")]
     SurrealError(#[from] surrealdb::Error),
 
+    /// Wrapped error from a sessionError within the protocol crate
     #[error("Session Error: {0}")]
     SessionError(#[from] ProtocolSessionError),
 

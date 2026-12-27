@@ -89,6 +89,22 @@ pub async fn handle_mesh_object(
     }))
 }
 
+/// Handles processing a mesh avatar object update into a renderable object.
+///
+/// Returns an [`ObjectUpdateAction::AvatarObject`] on success
+///
+/// # Parameters
+/// - `cache`: The Session's cache
+/// - `data`: The mesh object data required for rendering
+/// - `out_dir`: The base directory to write mesh data to
+/// - `mesh_bytes`: mesh object's raw bytes
+/// - `texture_paths`: Mapping of a u32 face to the path of the texture on that face
+///
+/// # Errors
+/// - Returns a [`MeshBuildError`] on failure
+///
+/// # Side Effects
+/// [Storage: Filesystem + SQLite]
 pub async fn handle_mesh_avatar_object(
     cache: Cache,
     data: &MeshObjectData,

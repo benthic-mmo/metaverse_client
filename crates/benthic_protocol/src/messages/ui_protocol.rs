@@ -37,6 +37,7 @@ pub enum UIResponse {
     /// FOV.
     AgentUpdate(AgentUpdate),
 
+    /// Message for informing the core that an object cannot find a parent, to reprocess
     OrphanedObject(OrphanedObject),
 }
 impl UIResponse {

@@ -68,4 +68,6 @@ pub async fn handle_sculpt_object(
         retry_count: 0,
     })])
 }
-pub async fn handle_sculpt_avatar_object() {}
+
+/// TODO: Handle avatar objects that are Sculpts
+pub async fn _handle_sculpt_avatar_object() {}

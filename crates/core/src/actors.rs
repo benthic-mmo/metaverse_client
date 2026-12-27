@@ -41,38 +41,42 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 type PendingSend = Box<dyn FnOnce(&Addr<SessionActor>) + Send>;
+/// Timeout in seconds for how long it takes for avatars to give up waiting for new objects before
+/// rendering
 static AVATAR_RENDER_TIMEOUT: u64 = 10;
+/// Default amount of retries before re-requesting a failed object gives up
 pub static DEFAULT_MAX_RETRIES: u32 = 50;
 
+/// The lightweight actor that is used for quick interactions between the UI and the core. this
+/// thread stays clear so interactions can happen quickly.  
 pub struct InteractionActor {
+    /// The state of the InteractionActor
     state: Arc<Mutex<ServerState>>,
+    /// The notify to inform the main thread that this has begun running
     notify: Arc<Notify>,
-
+    /// The mailbox address for the session actor to schedule events on it
     pub mailbox_addr: Addr<SessionActor>,
-
+    /// global session context for the actor
     pub session_context: Arc<SessionContext>,
     /// The sequence number of the packets sent. Created as a simple count from the core to the server.
     pub sequence_number: u16,
-
     /// the global ping information
     pub ping_info: PingInfo,
     /// queue of packet IDs sent form the core to the server that the server hasn't yet acked
     pub viewer_acks: HashSet<u32>,
     /// queue of acks sent from the server to be responded to by the client
     pub server_acks: HashSet<u32>,
-
     /// the running UDP socket attached to the session  
     pub socket: Option<Arc<UdpSocket>>,
-
     /// the client socket for UDP connections
     pub client_socket: u16,
-
     /// UDP socket for connecting mailbox to the UI
     pub server_to_ui_socket: String,
-
+    /// shared HTTP client for requests
     pub http_client: Client,
 }
 impl InteractionActor {
+    /// create a new interaction actor
     pub fn new(
         mailbox_addr: Addr<SessionActor>,
         notify: Arc<Notify>,
@@ -100,6 +104,7 @@ impl InteractionActor {
             http_client: awc::Client::default(),
         }
     }
+    /// update the running/ stopped/ or starting state of the interaction actor
     pub fn set_state(&mut self, new_state: ServerState, _ctx: &mut Context<Self>) {
         let state_clone: Arc<Mutex<ServerState>> = Arc::clone(&self.state);
         {
@@ -135,14 +140,22 @@ pub struct PingInfo {
     pub last_ping: time::Instant,
 }
 
+/// Actor for handling the optimization pipeline
+/// this is for long-running processes that can't block the main thread or the interaction thread
+/// TODO: Do things with this
+#[allow(unused)]
 pub struct OptimizationActor {
+    /// The state of the actor, if it is running
     state: Arc<Mutex<ServerState>>,
+    /// The notify to inform the main thread that it has started
     notify: Arc<Notify>,
-
+    /// Address to the main actor, for scheduling things there
     mailbox_addr: Addr<SessionActor>,
+    /// Global session-wide context
     session_context: Arc<SessionContext>,
 }
 impl OptimizationActor {
+    /// Create a new optimization actor
     pub fn new(
         mailbox_addr: Addr<SessionActor>,
         notify: Arc<Notify>,
@@ -157,6 +170,7 @@ impl OptimizationActor {
             session_context,
         }
     }
+    /// Set the state of the optimization actor, if it is running, or stopped
     pub fn set_state(&mut self, new_state: ServerState, _ctx: &mut Context<Self>) {
         let state_clone: Arc<Mutex<ServerState>> = Arc::clone(&self.state);
         {
@@ -169,6 +183,7 @@ impl OptimizationActor {
         }
     }
 }
+
 impl Actor for OptimizationActor {
     type Context = Context<Self>;
 
@@ -190,11 +205,10 @@ pub struct SessionActor {
     pub notify: Arc<Notify>,
     /// Session information for after login
     pub session: Option<Session<Capability, Avatar, Land, Inventory>>,
-
+    /// Global context for the user session
     pub session_context: Arc<SessionContext>,
     /// the global number of packets that have been sent to the UI
     pub sent_packet_count: u16,
-
     /// Global rate limiter. This internally is a semaphore with a timer to prevent flooding the
     /// network with requests.
     pub rate_limiter: Arc<RateLimiter>,
@@ -210,22 +224,22 @@ pub struct SessionActor {
     pub pending_capability_messages: HashMap<Capability, Vec<PendingSend>>,
     /// animations that need an avatar to be rendered before sending
     pub pending_animations: HashMap<Uuid, Vec<HandleNewAvatarAnimation>>,
-
     /// Global awc client for requests. This allows connection pooling.
     pub http_client: Client,
     /// Storage for assets that should not be retried.
     /// this prevents sending new requests for assets that permanently failed on a different
     /// download attempt.
     pub permanent_failures: HashSet<AssetKey>,
-
+    /// List of avatars pending display
     pub pending_avatars: HashSet<Uuid>,
-
+    /// Gate to prevent database flushes from happening at the same time
+    ///  TODO: this may not be needed anymore. Maybe delete this.
     pub flush_in_progress: bool,
-
+    /// The actor used for handling user interactions on a seperate thread
     pub interaction_actor: Option<Addr<InteractionActor>>,
-
+    /// The actor used for long running processes to run in the background
     pub optimization_actor: Option<Addr<OptimizationActor>>,
-
+    /// The SurrealDB in-memory cache
     pub cache: Cache,
 }
 impl SessionActor {
@@ -364,7 +378,7 @@ pub async fn initialize(
     let mailbox_for_interaction = mailbox.clone();
 
     let (interaction_addr, interaction_arbiter) =
-        start_actor("InteractionActor".into(), move |notify, state| {
+        start_actor("InteractionActor", move |notify, state| {
             Ok(InteractionActor::new(
                 mailbox_for_interaction,
                 notify,
@@ -379,7 +393,7 @@ pub async fn initialize(
     let mailbox_for_optimizer = mailbox.clone();
 
     let (optimizer_addr, optimizer_arbiter) =
-        start_actor("OptimizationActor".into(), move |notify, state| {
+        start_actor("OptimizationActor", move |notify, state| {
             Ok(OptimizationActor::new(
                 mailbox_for_optimizer,
                 notify,
@@ -448,9 +462,17 @@ where
     Ok((addr, arbiter))
 }
 
+/// Attaches the InteractionActor to a session  
+///
+/// This allows other actors (primarily the main session actor) to schedule things to the
+/// interaction actor thread.
+///
+/// # Cause
+/// - initialize()
 #[derive(Debug, Message)]
 #[rtype(result = "()")]
 pub struct AttachInteraction {
+    /// Address of the interaction actor
     pub addr: Addr<InteractionActor>,
 }
 impl Handler<AttachInteraction> for SessionActor {
@@ -460,9 +482,17 @@ impl Handler<AttachInteraction> for SessionActor {
     }
 }
 
+/// Attaches the OptimizationActor to a session  
+///
+/// This allows other actors (primarily the main session actor) to schedule things to the
+/// optimization actor thread.
+///
+/// # Cause
+/// - initialize()
 #[derive(Debug, Message)]
 #[rtype(result = "()")]
 pub struct AttachOptimizer {
+    /// Address of the optimization actor
     pub addr: Addr<OptimizationActor>,
 }
 

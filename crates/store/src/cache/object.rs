@@ -93,6 +93,7 @@ struct ParentRow {
 /// SurrealDB cache for object data.
 #[derive(Clone, Debug)]
 pub struct ObjectCache {
+    /// The Surreal DB
     pub db: Surreal<Db>,
 }
 
@@ -102,7 +103,7 @@ impl ObjectCache {
         &self,
         local_id: u32,
     ) -> Result<(Vec3, Quat, Vec3), InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query("SELECT * FROM object_updates WHERE local_id = $local_id LIMIT 1")
             .bind(("local_id", local_id as i64))
@@ -127,7 +128,7 @@ impl ObjectCache {
         full_id: Uuid,
         glb_path: &str,
     ) -> Result<(), InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -152,7 +153,7 @@ impl ObjectCache {
         asset_id: Uuid,
         json_path: &str,
     ) -> Result<(), InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -180,7 +181,7 @@ impl ObjectCache {
         crc: u32,
         region_id: String,
     ) -> Result<(Uuid, PathBuf, Option<PathBuf>, ObjectInstanceInfo), InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -248,7 +249,7 @@ impl ObjectCache {
 
     /// Retrieve an avatar's agent UUID using its scene-local ID.
     pub async fn get_avatar_agent_id(&self, local_id: u32) -> Result<Uuid, InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query("SELECT agent_id FROM agents WHERE local_id = $local_id LIMIT 1")
             .bind(("local_id", local_id as i64))
@@ -265,7 +266,7 @@ impl ObjectCache {
 
     /// Retrieve the serialized update path using the scene-local ID.
     pub async fn get_update(&self, local_id: u32) -> Result<PathBuf, InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query("SELECT update_path FROM object_updates WHERE local_id = $local_id LIMIT 1")
             .bind(("local_id", local_id as i64))
@@ -285,7 +286,7 @@ impl ObjectCache {
         asset_id: Uuid,
         full_id: Uuid,
     ) -> Result<(PathBuf, ObjectInstanceInfo), InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -364,7 +365,7 @@ impl ObjectCache {
 
     /// Retrieve an object's parent using its scene-local ID.
     pub async fn get_parent(&self, local_id: u32) -> Result<Option<u32>, InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query("SELECT parent FROM object_updates WHERE local_id = $local_id LIMIT 1")
             .bind(("local_id", local_id as i64))
@@ -391,7 +392,7 @@ impl ObjectCache {
         let parent_id = object.parent_id.map(|id| id as i64);
         let rotation = object.rotation.normalize();
 
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -452,7 +453,7 @@ async fn fetch_object(
     binding_name: &str,
     binding_value: Value,
 ) -> Result<ObjectUpdateRow, InventoryError> {
-    let mut response = db.query(query).bind((binding_name, binding_value)).await?;
+    let response = db.query(query).bind((binding_name, binding_value)).await?;
 
     let mut rows: Vec<ObjectUpdateRow> = response.check()?.take(0)?;
 

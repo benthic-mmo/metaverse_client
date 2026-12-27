@@ -6,7 +6,6 @@ use crate::{
 use log::warn;
 use metaverse_avatar::avatar::Avatar;
 use serde::Deserialize;
-use sqlx::SqlitePool;
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -46,16 +45,6 @@ struct AvatarVersionRow {
     version: Option<i32>,
 }
 
-#[derive(Debug, Deserialize, SurrealValue)]
-struct CategoryRow {
-    id: String,
-}
-
-#[derive(Debug, Deserialize, SurrealValue)]
-struct FolderVersionRow {
-    version: i32,
-}
-
 impl AvatarCache {
     /// Update the cached avatar immediately.
     pub async fn update(&self, avatar: &Avatar, path: PathBuf) -> Result<(), InventoryError> {
@@ -64,7 +53,7 @@ impl AvatarCache {
             .unwrap_or_default()
             .as_secs() as i64;
 
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -90,7 +79,7 @@ impl AvatarCache {
         asset_id: Uuid,
         json_path: &str,
     ) -> Result<(), InventoryError> {
-        let mut response = self
+        let response = self
             .db
             .query(
                 r#"
@@ -159,7 +148,7 @@ async fn ensure_avatar(
     agent_id: Uuid,
     version: i32,
 ) -> Result<(), InventoryError> {
-    let mut response = db
+    let response = db
         .query(
             r#"  
             UPSERT type::record('agents', $agent_id)  
@@ -180,7 +169,7 @@ async fn ensure_avatar(
 
 /// Retrieve a cached avatar.
 async fn get_avatar(db: &Surreal<Db>, agent_id: Uuid) -> Result<Avatar, InventoryError> {
-    let mut response = db
+    let response = db
         .query("SELECT data FROM agents WHERE agent_id = $agent_id LIMIT 1")
         .bind(("agent_id", agent_id.to_string()))
         .await?;
@@ -200,7 +189,7 @@ async fn get_current_avatar_version(
     db: &Surreal<Db>,
     agent_id: Uuid,
 ) -> Result<Option<i32>, InventoryError> {
-    let mut response = db
+    let response = db
         .query("SELECT version FROM agents WHERE agent_id = $agent_id LIMIT 1")
         .bind(("agent_id", agent_id.to_string()))
         .await?;
