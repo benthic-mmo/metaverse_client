@@ -6,6 +6,7 @@ use crate::{
 use benthic_protocol::{
     objects::types::{RenderObject, TextureAnimation},
     session::storage::{BenthicDirs, cache_enabled},
+    session::types::LodTier,
 };
 use metaverse_mesh::mesh::generate::generate_object_mesh;
 use metaverse_messages::utils::texture_entry::TextureEntries;
@@ -37,6 +38,8 @@ const MESH_GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// # Side Effects
 /// [Storage: Filesystem]
+///
+/// TODO: this does not actually generate the LODs. This needs to generate LODs.
 pub async fn handle_parametric_prim_object(
     dirs: &BenthicDirs,
     object: &ParametricPrimData,
@@ -58,14 +61,21 @@ pub async fn handle_parametric_prim_object(
         generate_object_mesh(&json_path, &gltf_path)?;
     }
 
-    Ok(vec![ObjectUpdateAction::Render(RenderMeshData {
-        mesh_path: Some(gltf_path),
-        base_dir,
-        asset_id,
-        object: object.object_info.clone(),
-        download: None,
-        retry_count: 0,
-    })])
+    // TODO: IMPLEMENT THIS
+    let mut actions = Vec::with_capacity(LodTier::ALL.len());
+    for tier in LodTier::ALL {
+        actions.push(ObjectUpdateAction::Render(RenderMeshData {
+            mesh_path: Some(gltf_path.clone()),
+            base_dir: base_dir.clone(),
+            asset_id,
+            object: object.object_info.clone(),
+            download: None,
+            retry_count: 0,
+            level_of_detail: tier,
+        }));
+    }
+
+    Ok(actions)
 }
 
 /// TODO: IMPLEMENT THIS

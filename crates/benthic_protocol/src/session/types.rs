@@ -1,4 +1,5 @@
 use glam::{U16Vec2, Vec2};
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
 use strum_macros::Display;
 use uuid::Uuid;
@@ -61,16 +62,99 @@ pub struct Session<Capability, Avatar, Land, Inventory> {
     pub inventory: Inventory,
 }
 
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
+pub enum LodTier {
+    #[default]
+    Lowest,
+    Low,
+    Medium,
+    High,
+}
+impl LodTier {
+    /// The LLSD map key for this tier in the mesh header.
+    pub fn header_key(self) -> &'static str {
+        match self {
+            LodTier::Lowest => "lowest_lod",
+            LodTier::Low => "low_lod",
+            LodTier::Medium => "medium_lod",
+            LodTier::High => "high_lod",
+        }
+    }
+
+    /// All tiers, ordered lowest-priority tier first.
+    pub const ALL: [LodTier; 4] = [
+        LodTier::Lowest,
+        LodTier::Low,
+        LodTier::Medium,
+        LodTier::High,
+    ];
+
+    /// This is used for determining priority in the download queue
+    pub fn weight(self) -> u32 {
+        match self {
+            LodTier::Lowest => 4,
+            LodTier::Low => 3,
+            LodTier::Medium => 2,
+            LodTier::High => 1,
+        }
+    }
+}
 /// Key type for asset downloads.
 /// this contains both the type of the download, and the asset ID of the requested download.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Display)]
 pub enum AssetKey {
-    /// The download is of type Mesh
-    Mesh(Uuid),
     /// The download is of type Texture, used for sculpt textures
     Texture(Uuid),
     /// the download is of type Material, used for PBR materials
     Material(Uuid),
+
+    MeshManifest(Uuid),
+    MeshLod(Uuid, LodTier, BlockSpan),
+    MeshSkin(Uuid, BlockSpan),
+}
+impl AssetKey {
+    pub fn weight(&self) -> u32 {
+        match self {
+            // Dependency classes — absolute, never beaten by proximity.
+            AssetKey::MeshManifest(_) => 10_000,
+            AssetKey::MeshSkin(_, _) => 9_000,
+
+            AssetKey::MeshLod(_, LodTier::Lowest, _) => 100,
+            AssetKey::MeshLod(_, LodTier::Low, _) => 70,
+            AssetKey::MeshLod(_, LodTier::Medium, _) => 40,
+            AssetKey::MeshLod(_, LodTier::High, _) => 10,
+            AssetKey::Texture(_) => 25,
+            AssetKey::Material(_) => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Hash, Eq, PartialEq)]
+pub struct BlockSpan {
+    pub offset: usize,
+    pub size: usize,
+}
+impl BlockSpan {
+    pub fn absolute_range(&self) -> (usize, usize) {
+        (self.offset, self.size)
+    }
+    pub fn header_value(&self) -> Option<String> {
+        if self.size == 0 {
+            return None;
+        }
+        Some(format!(
+            "bytes={}-{}",
+            self.offset,
+            self.offset + self.size - 1
+        ))
+    }
+    pub fn slice<'a>(&self, body: &'a [u8]) -> &'a [u8] {
+        let start = self.offset.min(body.len());
+        let end = (self.offset + self.size).min(body.len());
+        &body[start..end]
+    }
 }
 
 /// State of an object in the download queue.

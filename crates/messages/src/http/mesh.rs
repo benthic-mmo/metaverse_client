@@ -1,10 +1,14 @@
 use crate::{errors::ParseError, parse};
-use benthic_protocol::avatar::{skeleton::SkinJoint, types::JointWeight};
+use benthic_protocol::{
+    avatar::{skeleton::SkinJoint, types::JointWeight},
+    session::types::{BlockSpan, LodTier},
+};
 use flate2::bufread::ZlibDecoder;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_llsd_benthic::{LLSDValue, de::binary};
-use std::{collections::HashMap, io::Read};
+use std::{collections::HashMap, io::Read, path::PathBuf};
+use uuid::Uuid;
 
 /// This is the Zlib magic number. In the binary, this is where the start of the zipped data
 /// begins. This is followed by
@@ -15,15 +19,130 @@ use std::{collections::HashMap, io::Read};
 const ZLIB_MAGIC_NUMBER: u8 = 120;
 const ZLIB_DECODING_TYPE: u8 = 218;
 
+/// this header is retrieved initially using a 4kb request to get just the mesh manifest.
+/// this is historical from Firestorm which makes a 4kb request. This also breaks if this header
+/// section is longer than 4kb.
+/// this provides the offsets for everything required for the mesh, but not the actual data itself.
+/// those requests are queued and retrieved one by one.
+///
+/// the flow is effectively
+/// - receive a mesh update
+/// - fetch the first 4kb of the mesh to get the offsets for the actual data
+/// - request the lowest LOD's data async
+/// - request the medium LOD's data async
+/// etc.
+///
+/// The data structure starts out with a header in LL binary format.
+/// <https://wiki.secondlife.com/wiki/LLSD#binary_data>
+/// The header is uncompressed and contains the
+/// offset positions for each of the compressed values.
+/// Extracted from the binary format to a HashMap, it looks something like this.
+///
+/// ```ignore
+/// Map({
+/// skin: Map({ size: Integer(598), offset: Integer(0) }),
+/// physics_convex: Map({ size: Integer(204), offset: Integer(598) }),
+/// lowest_lod: Map({ size: Integer(1305), offset: Integer(802) }),
+/// low_lod: Map({ size: Integer(2246), offset: Integer(2107) }),
+/// medium_lod: Map({ offset: Integer(4353), size: Integer(7672) }),
+/// high_lod: Map({ size: Integer(27225), offset: Integer(12025) }),
+/// });
+///```
+///
+/// The offset it points to is the exact position in the data of the next zlib magic
+/// number for decompressing each section
+/// Once decompressed, the data is encoded in the same binary llsd format that the header is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MeshManifest {
+    /// Byte offset of the first zlib stream in the 4kb header response. All `BlockSpan`
+    /// offsets are relative to this value.
+    pub data_start: usize,
+    /// Byte range of the skin block, if the asset has one.
+    pub skin: Option<BlockSpan>,
+    /// Byte range of the physics convex-hull block, if the asset has one.
+    pub physics_convex: Option<BlockSpan>,
+    /// Byte range of each LOD block, keyed by tier. Only high is expected to be present
+    pub lods: HashMap<LodTier, BlockSpan>,
+}
+impl MeshManifest {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ParseError> {
+        let data_start = bytes
+            .windows(2)
+            .position(|w| w == [ZLIB_MAGIC_NUMBER, ZLIB_DECODING_TYPE])
+            .ok_or(ParseError::invalid_field(
+                "Zlib magic number not found. Is this a mesh?",
+            ))?;
+
+        let data = parse!(binary::from_bytes(bytes))?;
+        let map = data.into_map()?;
+
+        let span_of = |value: &LLSDValue| -> Result<Option<BlockSpan>, ParseError> {
+            let (offset, size) = extract_offset_size(value)?;
+            Ok(if size == 0 {
+                None
+            } else {
+                Some(BlockSpan {
+                    offset: data_start + offset,
+                    size,
+                })
+            })
+        };
+
+        let mut lods = HashMap::new();
+        for tier in LodTier::ALL {
+            if let Some(value) = map.get(tier.header_key()) {
+                if let Some(span) = span_of(value)? {
+                    lods.insert(tier, span);
+                }
+            }
+        }
+
+        if !lods.contains_key(&LodTier::High) {
+            return Err(ParseError::missing_field("high_lod"));
+        }
+
+        let skin = map.get("skin").map(span_of).transpose()?.flatten();
+        let physics_convex = map
+            .get("physics_convex")
+            .map(span_of)
+            .transpose()?
+            .flatten();
+
+        Ok(Self {
+            data_start,
+            skin,
+            physics_convex,
+            lods,
+        })
+    }
+
+    pub fn lod_range(&self, tier: LodTier) -> Option<(usize, usize)> {
+        self.lods.get(&tier).map(|s| s.absolute_range())
+    }
+
+    pub fn skin_range(&self) -> Option<(usize, usize)> {
+        self.skin.map(|s| s.absolute_range())
+    }
+
+    pub fn physics_convex_range(&self) -> Option<(usize, usize)> {
+        self.physics_convex.map(|s| s.absolute_range())
+    }
+}
+
+pub struct MeshAssembly {
+    pub asset_id: Uuid,
+    pub level_of_detail: LodTier,
+    pub skin: Option<Skin>,
+    pub physics: Option<PathBuf>,
+    pub textures: HashMap<u32, PathBuf>,
+    pub materials: HashMap<u32, PathBuf>,
+    pub geometry: Vec<MeshGeometry>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 /// A raw mesh object. Contains the position, levels of detail, physics data, and skin information.
 pub struct Mesh {
-    /// The position of the mesh in the world
-    pub position: Option<Vec3>,
-    /// Data for rendering the highest level of detail. This contains the most polygons.
-    /// This is the default level of detail, and must be present.
-    /// This is stored as a vec of Faces. Each face can have its own geometry, UVs, and textures.
-    pub high_level_of_detail: Vec<MeshGeometry>,
+    pub high_level_of_detail: MeshGeometry,
     /// Data for rendering a medium level of detail. This is a lower resolution version of the
     /// model.
     pub medium_level_of_detail: Option<Vec<MeshGeometry>>,
@@ -33,152 +152,26 @@ pub struct Mesh {
     /// Data for rendering the lowest level of detail. This gives only a vague impression of the
     /// shape.
     pub lowest_level_of_detail: Option<Vec<MeshGeometry>>,
-    /// This is a physics representation that uses convex hull approximation for collision and
-    /// physics simulation.
-    pub physics_convex: Option<Vec<u8>>,
-    /// This is the skinning information, which tells the mesh how to deform based on the avatar's
-    /// skeleton.
-    pub skin: Option<Skin>,
 }
-impl Mesh {
-    /// Converts mesh bytes to a mesh object.
-    /// <https://wiki.secondlife.com/wiki/Mesh/Mesh_Asset_Format>
-    ///
-    /// The data structure starts out with a header in LL binary format.
-    /// <https://wiki.secondlife.com/wiki/LLSD#binary_data>
-    /// The header is uncompressed and contains the
-    /// offset positions for each of the compressed values.
-    /// Extracted from the binary format to a HashMap, it looks something like this.
-    ///
-    /// ```ignore
-    /// Map({
-    /// skin: Map({ size: Integer(598), offset: Integer(0) }),
-    /// physics_convex: Map({ size: Integer(204), offset: Integer(598) }),
-    /// lowest_lod: Map({ size: Integer(1305), offset: Integer(802) }),
-    /// low_lod: Map({ size: Integer(2246), offset: Integer(2107) }),
-    /// medium_lod: Map({ offset: Integer(4353), size: Integer(7672) }),
-    /// high_lod: Map({ size: Integer(27225), offset: Integer(12025) }),
-    /// });
-    ///```
-    /// The offset it points to is the exact position in the data of the next zlib magic
-    /// number for decompressing each section
-    /// Once decompressed, the data is encoded in the same binary llsd format that the header is.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ParseError> {
-        let mut mesh = Mesh {
-            ..Default::default()
-        };
-        let data = parse!(binary::from_bytes(bytes))?;
-        // Get the first ocurrence of the zlib magic number, which denotes the beginning of the
-        // first data block.
-        let sentinel_location = bytes
-            .windows(2)
-            .position(|w| w == [ZLIB_MAGIC_NUMBER, ZLIB_DECODING_TYPE])
-            .ok_or(ParseError::invalid_field(
-                "Zlib magic number not found. Is this a mesh?",
-            ))?;
-        let compressed_data = &bytes[sentinel_location..];
-
-        let map_data = data.into_map()?;
-
-        let get_offset_size = |key: &str| -> Result<Option<(usize, usize)>, ParseError> {
-            map_data.get(key).map(extract_offset_size).transpose()
-        };
-
-        // Helper to get optional offset/size
-        let (high_lod_offset, high_lod_size) = extract_offset_size(
-            map_data
-                .get("high_lod")
-                .ok_or(ParseError::missing_field("high_lod"))?,
-        )?;
-
-        let (medium_lod_offset, medium_lod_size) = get_offset_size("medium_lod")?.unwrap_or((0, 0));
-        let (low_lod_offset, low_lod_size) = get_offset_size("low_lod")?.unwrap_or((0, 0));
-        let (lowest_lod_offset, lowest_lod_size) = get_offset_size("lowest_lod")?.unwrap_or((0, 0));
-        let (physics_convex_offset, physics_convex_size) =
-            get_offset_size("physics_convex")?.unwrap_or((0, 0));
-        let (skin_offset, skin_size) = get_offset_size("skin")?.unwrap_or((0, 0));
-
-        let high_level_of_detail =
-            decompress_slice(get_slice(compressed_data, high_lod_offset, high_lod_size)?)?;
-
-        let medium_level_of_detail = if medium_lod_size > 0 {
-            Some(decompress_slice(get_slice(
-                compressed_data,
-                medium_lod_offset,
-                medium_lod_size,
-            )?)?)
-        } else {
-            None
-        };
-
-        let low_level_of_detail = if low_lod_size > 0 {
-            Some(decompress_slice(get_slice(
-                compressed_data,
-                low_lod_offset,
-                low_lod_size,
-            )?)?)
-        } else {
-            None
-        };
-
-        let lowest_level_of_detail = if lowest_lod_size > 0 {
-            Some(decompress_slice(get_slice(
-                compressed_data,
-                lowest_lod_offset,
-                lowest_lod_size,
-            )?)?)
-        } else {
-            None
-        };
-
-        if physics_convex_size > 0 {
-            let physics_convex = decompress_slice(get_slice(
-                compressed_data,
-                physics_convex_offset,
-                physics_convex_size,
-            )?)?;
-
-            mesh.physics_convex = Some(physics_convex);
-        }
-
-        if skin_size > 0 {
-            let skin = decompress_slice(get_slice(compressed_data, skin_offset, skin_size)?)?;
-
-            mesh.skin = Some(parse!(Skin::from_llsd(parse!(binary::from_bytes(&skin))?))?);
-        }
-
-        if physics_convex_size > 0 {
-            let physics_convex = decompress_slice(
-                &compressed_data
-                    [physics_convex_offset..physics_convex_offset + physics_convex_size],
-            )?;
-            mesh.physics_convex = Some(physics_convex);
-        }
-
-        if skin_size > 0 {
-            let skin = decompress_slice(&compressed_data[skin_offset..skin_offset + skin_size])?;
-            mesh.skin = Some(parse!(Skin::from_llsd(parse!(binary::from_bytes(&skin))?))?);
-        }
-
-        mesh.high_level_of_detail = parse!(MeshGeometry::from_llsd(
-            parse!(binary::from_bytes(&high_level_of_detail))?,
-            &mesh.skin
-        ))?;
-        mesh.medium_level_of_detail = medium_level_of_detail
-            .as_ref()
-            .map(|bytes| MeshGeometry::from_llsd(parse!(binary::from_bytes(bytes))?, &mesh.skin))
-            .transpose()?;
-        mesh.low_level_of_detail = low_level_of_detail
-            .as_ref()
-            .map(|bytes| MeshGeometry::from_llsd(parse!(binary::from_bytes(bytes))?, &mesh.skin))
-            .transpose()?;
-        mesh.lowest_level_of_detail = lowest_level_of_detail
-            .as_ref()
-            .map(|bytes| MeshGeometry::from_llsd(parse!(binary::from_bytes(bytes))?, &mesh.skin))
-            .transpose()?;
-        Ok(mesh)
-    }
-}
+/// Converts mesh bytes to a mesh object.
+/// <https://wiki.secondlife.com/wiki/Mesh/Mesh_Asset_Format>
+///
+/// The data structure starts out with a header in LL binary format.
+/// <https://wiki.secondlife.com/wiki/LLSD#binary_data>
+/// The header is uncompressed and contains the
+/// offset positions for each of the compressed values.
+/// Extracted from the binary format to a HashMap, it looks something like this.
+///
+/// ```ignore
+/// Map({
+/// skin: Map({ size: Integer(598), offset: Integer(0) }),
+/// physics_convex: Map({ size: Integer(204), offset: Integer(598) }),
+/// lowest_lod: Map({ size: Integer(1305), offset: Integer(802) }),
+/// low_lod: Map({ size: Integer(2246), offset: Integer(2107) }),
+/// medium_lod: Map({ offset: Integer(4353), size: Integer(7672) }),
+/// high_lod: Map({ size: Integer(27225), offset: Integer(12025) }),
+/// });
+///```
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 /// Contains the geometry information of the mesh.
@@ -214,6 +207,11 @@ pub struct MeshGeometry {
 }
 
 impl MeshGeometry {
+    pub fn from_bytes(bytes: &[u8], skin: &Option<Skin>) -> Result<Vec<Self>, ParseError> {
+        let decompressed = decompress_slice(bytes)?;
+        let llsd = binary::from_bytes(&decompressed)?;
+        Self::from_llsd(llsd, skin)
+    }
     fn from_llsd(data: LLSDValue, skin: &Option<Skin>) -> Result<Vec<Self>, ParseError> {
         let array = data
             .as_array()
@@ -546,6 +544,12 @@ pub struct Skin {
     pub bind_shape_matrix: Mat4,
 }
 impl Skin {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ParseError> {
+        let decompressed = decompress_slice(bytes)?;
+        let llsd = binary::from_bytes(&decompressed)?;
+        Self::from_llsd(llsd)
+    }
+
     fn from_llsd(data: LLSDValue) -> Result<Self, ParseError> {
         let map = data
             .as_map()

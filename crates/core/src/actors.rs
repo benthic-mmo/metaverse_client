@@ -1,6 +1,7 @@
 use crate::avatar::AvatarObjectUpdate;
 use crate::avatar::FinalizeAvatar;
 use crate::avatar::HandleNewAvatarAnimation;
+use crate::download_queue::AssetQueue;
 use crate::objects::RenderObjectMessage;
 use crate::transport::ui_event_listener::listen_for_ui_messages;
 use actix::Actor;
@@ -11,12 +12,10 @@ use actix::Context;
 use actix::Handler;
 use actix::Message;
 use actix_rt::net::UdpSocket;
-use awc::Client;
 use benthic_protocol::errors::ProtocolSessionError;
 use benthic_protocol::session::rate_limiter::RateLimiter;
 use benthic_protocol::session::storage::initialize_share_dir;
 use benthic_protocol::session::types::AssetKey;
-use benthic_protocol::session::types::DownloadState;
 use benthic_protocol::session::types::ServerState;
 use benthic_protocol::session::types::Session;
 use benthic_protocol::session::types::SessionContext;
@@ -28,6 +27,7 @@ use metaverse_store::initialize_sqlite::Cache;
 use metaverse_store::initialize_sqlite::Inventory;
 use metaverse_store::initialize_sqlite::init_surreal;
 use portpicker::pick_unused_port;
+use reqwest::Client;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -36,7 +36,6 @@ use std::time;
 use std::time::Duration;
 use tokio::sync::Mutex as tokioMutex;
 use tokio::sync::Notify;
-use tokio::sync::watch::{self};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -46,6 +45,8 @@ type PendingSend = Box<dyn FnOnce(&Addr<SessionActor>) + Send>;
 static AVATAR_RENDER_TIMEOUT: u64 = 10;
 /// Default amount of retries before re-requesting a failed object gives up
 pub static DEFAULT_MAX_RETRIES: u32 = 50;
+
+pub static MAX_CONCURRENT_DOWNLOADS: usize = 16;
 
 /// The lightweight actor that is used for quick interactions between the UI and the core. this
 /// thread stays clear so interactions can happen quickly.  
@@ -101,7 +102,7 @@ impl InteractionActor {
             socket: None,
             client_socket: pick_unused_port().unwrap(),
             server_to_ui_socket: format!("127.0.0.1:{}", server_to_ui_socket),
-            http_client: awc::Client::default(),
+            http_client: Client::default(),
         }
     }
     /// update the running/ stopped/ or starting state of the interaction actor
@@ -212,10 +213,8 @@ pub struct SessionActor {
     /// Global rate limiter. This internally is a semaphore with a timer to prevent flooding the
     /// network with requests.
     pub rate_limiter: Arc<RateLimiter>,
-    /// The list of currently downloading objects.
-    /// this contains a UUID of the object downloading, along with a receiver that other
-    /// objectupdats can subscribe to, in order to wake up when the download is complete.
-    pub downloads: Arc<tokioMutex<HashMap<AssetKey, watch::Sender<DownloadState>>>>,
+
+    pub asset_queue: Arc<AssetQueue>,
     /// RenderObjectMessages pending their parent to load in. The u32 is the local ID of the parent.
     pub pending_children: Arc<tokioMutex<HashMap<u32, Vec<RenderObjectMessage>>>>,
     /// Avatar objects pending because the current outfit is not loaded yet.
@@ -224,7 +223,7 @@ pub struct SessionActor {
     pub pending_capability_messages: HashMap<Capability, Vec<PendingSend>>,
     /// animations that need an avatar to be rendered before sending
     pub pending_animations: HashMap<Uuid, Vec<HandleNewAvatarAnimation>>,
-    /// Global awc client for requests. This allows connection pooling.
+    /// Global  client for requests. This allows connection pooling.
     pub http_client: Client,
     /// Storage for assets that should not be retried.
     /// this prevents sending new requests for assets that permanently failed on a different
@@ -243,6 +242,20 @@ pub struct SessionActor {
     pub cache: Cache,
 }
 impl SessionActor {
+    pub fn start_asset_downloads(&self, ctx: &mut Context<Self>) {
+        ctx.run_interval(Duration::from_secs(5), |actor, _ctx| {
+            let q = Arc::clone(&actor.asset_queue);
+            tokio::spawn(async move {
+                q.tick_age().await;
+            });
+        });
+
+        let q = Arc::clone(&self.asset_queue);
+        let addr = ctx.address();
+        tokio::spawn(async move {
+            q.run_scheduler(addr).await;
+        });
+    }
     /// Set the state of the mailbox.
     /// Determines if it's running or started or stopped.
     pub fn set_state(&mut self, new_state: ServerState, _ctx: &mut Context<Self>) {
@@ -326,6 +339,7 @@ impl Actor for SessionActor {
 
         self.set_state(ServerState::Running, ctx);
         self.avatar_finished_loading(ctx);
+        self.start_asset_downloads(ctx);
     }
 }
 /// This starts the mailbox, and blocks forever.
@@ -346,6 +360,8 @@ pub async fn initialize(
 
     let mailbox_context = session_context.clone();
 
+    let asset_queue = AssetQueue::new(MAX_CONCURRENT_DOWNLOADS);
+
     let (mailbox, mailbox_arbiter) = start_actor("SessionActor", move |notify, state| {
         Ok(SessionActor {
             state,
@@ -355,13 +371,13 @@ pub async fn initialize(
             sent_packet_count: 0,
 
             rate_limiter: Arc::new(RateLimiter::new(500, 50)),
-            downloads: Arc::new(tokioMutex::new(HashMap::new())),
+            asset_queue,
             pending_children: Arc::new(tokioMutex::new(HashMap::new())),
             pending_avatar_objects: Vec::new(),
             pending_capability_messages: HashMap::new(),
             pending_animations: HashMap::new(),
 
-            http_client: awc::Client::default(),
+            http_client: Client::default(),
             permanent_failures: HashSet::new(),
             pending_avatars: HashSet::new(),
             flush_in_progress: false,

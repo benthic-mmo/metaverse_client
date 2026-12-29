@@ -1,15 +1,15 @@
 use crate::COORDINATE_CONVERSION;
 use crate::actors::SessionActor;
 use crate::avatar::AddObjectToAvatar;
+use crate::download_queue::{
+    PriorityHint, face_pbr_materials, face_textures_or_fallback, resolve_asset,
+};
 use crate::session::OutgoingPacket;
-use crate::session::RetryMessage;
 use crate::ui_interactions::SendUIMessage;
 use actix::Addr;
 use actix::AsyncContext;
-use actix::ResponseFuture;
 use actix::WrapFuture;
 use actix::{Handler, Message};
-use benthic_default_asset_converter::default_texture_path;
 use benthic_default_asset_converter::no_geometry_mesh_path;
 use benthic_protocol::avatar::types::AttachmentData;
 use benthic_protocol::messages::simulator::orphan_objects::OrphanedObject;
@@ -17,28 +17,17 @@ use benthic_protocol::messages::ui_protocol::UIMessage;
 use benthic_protocol::messages::world::mesh_update::MeshType;
 use benthic_protocol::messages::world::mesh_update::MeshUpdate;
 use benthic_protocol::objects::types::ObjectInstanceInfo;
-use benthic_protocol::objects::types::RetriableData;
 use benthic_protocol::session::storage::AgentId;
 use benthic_protocol::session::storage::BenthicDirs;
 use benthic_protocol::session::storage::ObjectId;
-use benthic_protocol::session::types::AssetKey;
-use benthic_protocol::session::types::DownloadState;
-use futures::future::join_all;
-use log::warn;
-use log::{error, info};
+use benthic_protocol::session::types::{AssetKey, BlockSpan, LodTier};
+use log::{error, info, warn};
 use metaverse_avatar::avatar::Avatar;
-use metaverse_messages::http::capabilities::Capability;
+use metaverse_messages::http::mesh::{MeshManifest, Skin};
 use metaverse_messages::packet::packet_protocol::Packet;
 use metaverse_messages::udp::object::improved_terse_object_update::ImprovedTerseObjectUpdate;
-use metaverse_messages::udp::object::object_update::MaterialsData;
 use metaverse_messages::udp::object::object_update_cached::ObjectUpdateCached;
 use metaverse_messages::udp::object::request_multiple_objects::RequestMultipleObjects;
-use metaverse_messages::udp::object::util::PBRMaterial;
-use metaverse_messages::utils::texture_entry::TextureEntries;
-use metaverse_objects::download_asset::download_material;
-use metaverse_objects::download_asset::download_mesh;
-use metaverse_objects::download_asset::download_texture;
-use metaverse_objects::errors::DownloadError;
 use metaverse_objects::mesh::handle_mesh_avatar_object;
 use metaverse_objects::mesh::handle_mesh_object;
 use metaverse_objects::mesh::mesh_from_json;
@@ -57,9 +46,7 @@ use metaverse_objects::sculpt_object::handle_sculpt_object;
 use metaverse_store::cache::object::ObjectCache;
 use metaverse_store::errors::InventoryError;
 use std::collections::HashMap;
-use std::collections::HashSet;
-use std::path::PathBuf;
-use tokio::sync::watch;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Message for handling object updates of type mesh
@@ -75,11 +62,9 @@ use uuid::Uuid;
 /// [`GetAsset`] via [`resolve_asset`]
 /// [`RenderBlankMeshMessage`] if the mesh download fails
 /// [`RenderObjectMessage`]
-
 #[derive(Message, Clone)]
 #[rtype(result = "()")]
 pub struct MeshObjectUpdate(pub MeshObjectData);
-
 impl Handler<MeshObjectUpdate> for SessionActor {
     type Result = ();
     fn handle(&mut self, mut msg: MeshObjectUpdate, ctx: &mut Self::Context) {
@@ -94,6 +79,7 @@ impl Handler<MeshObjectUpdate> for SessionActor {
 
         ctx.spawn(
             async move {
+                // if the object is an object parented to an avatar, set its attachment data
                 if let Some(parent_id) = msg.0.object_info.parent_id
                     && let Some(attachment) = try_attach_to_avatar(
                         &cache.object,
@@ -106,48 +92,59 @@ impl Handler<MeshObjectUpdate> for SessionActor {
                     msg.0.avatar_attachment = Some(attachment);
                 }
 
-                let (is_avatar, base_dir, gltf_path) =
-                    if let Some(av) = msg.0.avatar_attachment.as_ref() {
-                        let agent = AgentId(av.agent_id);
-                        let dir = match dirs.ensure_agent_dir(agent) {
-                            Ok(d) => d,
-                            Err(err) => {
-                                error!("MeshObjectUpdate failed: {:?}", err);
-                                return;
-                            }
-                        };
-                        (true, dir, dirs.agent_high_gltf(agent))
-                    } else {
-                        let sculpt = ObjectId(msg.0.sculpt_id);
-                        let dir = match dirs.ensure_object_dir(sculpt) {
-                            Ok(d) => d,
-                            Err(err) => {
-                                error!("MeshObjectUpdate failed: {:?}", err);
-                                return;
-                            }
-                        };
-                        (false, dir, dirs.object_high_gltf(sculpt))
-                    };
+                let sculpt = ObjectId(msg.0.sculpt_id);
 
-                if !is_avatar
-                    && tokio::fs::try_exists(&gltf_path)
-                        .await
-                        .unwrap_or_else(|err| {
-                            warn!("Failed to check glTF existence: {:?}", err);
-                            false
-                        })
-                {
-                    addr.do_send(RenderObjectMessage(RenderMeshData {
-                        asset_id: msg.0.sculpt_id,
-                        object: msg.0.object_info,
-                        mesh_path: Some(gltf_path),
-                        base_dir,
-                        retry_count: 0,
-                        download: None,
-                    }));
+                let base_dir = if let Some(av) = msg.0.avatar_attachment.as_ref() {
+                    match dirs.ensure_agent_dir(AgentId(av.agent_id)) {
+                        Ok(d) => d,
+                        Err(err) => {
+                            error!("MeshObjectUpdate failed: {:?}", err);
+                            return;
+                        }
+                    }
+                } else {
+                    match dirs.ensure_object_dir(sculpt) {
+                        Ok(d) => d,
+                        Err(err) => {
+                            error!("MeshObjectUpdate failed: {:?}", err);
+                            return;
+                        }
+                    }
+                };
+
+                // for each LOD that exists on disk, give its data to the UI.
+                let mut missing: Vec<LodTier> = Vec::new();
+                for tier in LodTier::ALL {
+                    let path = if let Some(av) = msg.0.avatar_attachment.as_ref() {
+                        dirs.agent_object_lod_gltf(AgentId(av.agent_id), sculpt, tier)
+                    } else {
+                        dirs.object_lod_gltf(sculpt, tier)
+                    };
+                    if tokio::fs::try_exists(&path).await.unwrap_or_else(|err| {
+                        warn!("Failed to check glTF existence: {:?}", err);
+                        false
+                    }) {
+                        addr.do_send(RenderObjectMessage(RenderMeshData {
+                            asset_id: msg.0.sculpt_id,
+                            object: msg.0.object_info.clone(),
+                            mesh_path: Some(path),
+                            base_dir: base_dir.clone(),
+                            retry_count: 0,
+                            download: None,
+                            level_of_detail: tier,
+                        }));
+                    } else {
+                        missing.push(tier);
+                    }
+                }
+                // if there are no LODs missing, then we have no need to make any further requests.
+                // this will speed things up by not waiting on web requests we don't need to make.
+                if missing.is_empty() {
                     return;
                 }
 
+                // we know now that we have things we need to download.
+                // cache the object update in case something starts looking for it later
                 if let Err(err) = cache_object_update(
                     &cache.object,
                     CachedObjectUpdateType::Mesh(msg.0.clone()),
@@ -158,17 +155,22 @@ impl Handler<MeshObjectUpdate> for SessionActor {
                     error!("Failed to cache object update: {err}");
                 }
 
-                let mesh_future = resolve_asset(addr.clone(), AssetKey::Mesh(msg.0.sculpt_id));
-                let texture_future = face_textures_or_fallback(&addr, &msg.0.texture);
-                let materials_future = face_pbr_materials(&addr, &msg.0.pbr_materials);
+                let hint = PriorityHint {
+                    object_position: Some(msg.0.object_info.position),
+                    dependency_boost: 0,
+                };
 
-                let (mesh_result, texture_paths, material_paths) =
-                    tokio::join!(mesh_future, texture_future, materials_future);
-
-                let mesh_path = match mesh_result {
+                // fetch and parse the 4kb manifest of the mesh object (this 4kb is firestorm's solution)
+                let manifest_path = match resolve_asset(
+                    addr.clone(),
+                    AssetKey::MeshManifest(msg.0.sculpt_id),
+                    hint.clone(),
+                )
+                .await
+                {
                     Ok(path) => path,
                     Err(e) => {
-                        error!("Mesh download failed: {e}");
+                        error!("Mesh manifest download failed: {e}");
                         addr.do_send(RenderBlankMeshMessage {
                             dirs: dirs.clone(),
                             asset_id: msg.0.sculpt_id,
@@ -179,55 +181,179 @@ impl Handler<MeshObjectUpdate> for SessionActor {
                     }
                 };
 
-                let mesh_bytes = match tokio::fs::read(&mesh_path).await {
-                    Ok(bytes) => bytes.into(),
+                let manifest_bytes = match tokio::fs::read(&manifest_path).await {
+                    Ok(bytes) => bytes,
                     Err(e) => {
-                        error!("Failed to read mesh {}: {e}", msg.0.sculpt_id);
+                        error!("Failed to read mesh manifest {}: {e}", msg.0.sculpt_id);
                         return;
                     }
                 };
 
-                if is_avatar {
-                    let action = match handle_mesh_avatar_object(
-                        cache,
-                        &msg.0,
-                        &dirs,
-                        mesh_bytes,
-                        texture_paths,
-                        material_paths,
+                let manifest = match MeshManifest::parse(&manifest_bytes) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        error!("Failed to parse mesh manifest {}: {e:?}", msg.0.sculpt_id);
+                        addr.do_send(RenderBlankMeshMessage {
+                            dirs: dirs.clone(),
+                            asset_id: msg.0.sculpt_id,
+                            object: msg.0.object_info,
+                            avatar_attachment: msg.0.avatar_attachment,
+                        });
+                        return;
+                    }
+                };
+
+                // We now know which LODs the object actually has, and which ones we need to download.
+                let to_download: Vec<(LodTier, BlockSpan)> = missing
+                    .iter()
+                    .filter_map(|tier| manifest.lods.get(tier).map(|span| (*tier, *span)))
+                    .collect();
+
+                // Every available tier in the mesh has already been downloaded, and sent to the
+                // UI, but the object did not contain all of the default LODs.
+                // there is nothing left to do here, so return.
+                if to_download.is_empty() {
+                    return;
+                }
+
+                // fetch and decode skin if present. This must complete before any LOD,
+                // since LOD decode reads weights against skin.joints.
+                // this is a blocking await that prevents the futures from spawning to download the
+                // LODs.
+                let skin = if let Some(span) = manifest.skin {
+                    match resolve_asset(
+                        addr.clone(),
+                        AssetKey::MeshSkin(msg.0.sculpt_id, span),
+                        hint.clone(),
                     )
                     .await
                     {
-                        Ok(a) => a,
+                        Ok(skin_path) => match tokio::fs::read(&skin_path).await {
+                            Ok(bytes) => match Skin::from_bytes(&bytes) {
+                                Ok(s) => Some(s),
+                                Err(e) => {
+                                    error!("Failed to decode skin {}: {e:?}", msg.0.sculpt_id);
+                                    None
+                                }
+                            },
+                            Err(e) => {
+                                error!("Failed to read skin {}: {e}", msg.0.sculpt_id);
+                                None
+                            }
+                        },
                         Err(e) => {
-                            error!("Mesh object processing failed: {e:?}");
-                            return;
+                            error!("Skin download failed: {e}");
+                            None
                         }
-                    };
-                    if let ObjectUpdateAction::AvatarObject(action) = action {
-                        addr.do_send(AddObjectToAvatar(action));
                     }
                 } else {
-                    let action = match handle_mesh_object(
-                        cache,
-                        &msg.0,
-                        &dirs,
-                        mesh_bytes,
-                        texture_paths,
-                        material_paths,
-                    )
-                    .await
-                    {
-                        Ok(a) => a,
-                        Err(e) => {
-                            error!("Mesh object processing failed: {e:?}");
-                            return;
+                    None
+                };
+
+                // retrieve textures and materials, since they are global over all of the LODs.
+                let texture_future = face_textures_or_fallback(&addr, &msg.0.texture, hint.clone());
+                let materials_future =
+                    face_pbr_materials(&addr, &msg.0.pbr_materials, hint.clone());
+                let (texture_paths, material_paths) =
+                    tokio::join!(texture_future, materials_future);
+
+                let texture_paths = Arc::new(texture_paths);
+                let material_paths = Arc::new(material_paths);
+
+                // begin retrieving all of the LODs.
+                for (tier, span) in to_download {
+                    let addr = addr.clone();
+                    let cache = cache.clone();
+                    let dirs = dirs.clone();
+                    let msg_data = msg.0.clone();
+                    let hint = hint.clone();
+                    let skin = skin.clone();
+                    let texture_paths = Arc::clone(&texture_paths);
+                    let material_paths = Arc::clone(&material_paths);
+                    let is_avatar = msg.0.avatar_attachment.is_some();
+
+                    tokio::spawn(async move {
+                        // download the LOD onto the disk
+                        let lod_path = match resolve_asset(
+                            addr.clone(),
+                            AssetKey::MeshLod(msg_data.sculpt_id, tier, span),
+                            hint.clone(),
+                        )
+                        .await
+                        {
+                            Ok(p) => p,
+                            Err(e) => {
+                                error!(
+                                    "LOD {tier:?} download failed for {}: {e}",
+                                    msg_data.sculpt_id
+                                );
+                                addr.do_send(RenderBlankMeshMessage {
+                                    dirs: dirs.clone(),
+                                    asset_id: msg_data.sculpt_id,
+                                    object: msg_data.object_info.clone(),
+                                    avatar_attachment: msg_data.avatar_attachment.clone(),
+                                });
+                                return;
+                            }
+                        };
+                        // read the cached bytes
+                        let lod_bytes = match tokio::fs::read(&lod_path).await {
+                            Ok(b) => b,
+                            Err(e) => {
+                                error!("Failed to read LOD {}: {e}", msg_data.sculpt_id);
+                                return;
+                            }
+                        };
+
+                        // if it's an avatar, build the mesh using the avatar path
+                        if is_avatar {
+                            let action = match handle_mesh_avatar_object(
+                                cache,
+                                &msg_data,
+                                &dirs,
+                                lod_bytes.into(),
+                                tier,
+                                skin,
+                                texture_paths.as_ref().clone(),
+                                material_paths.as_ref().clone(),
+                            )
+                            .await
+                            {
+                                Ok(a) => a,
+                                Err(e) => {
+                                    error!("Avatar mesh processing failed: {e:?}");
+                                    return;
+                                }
+                            };
+                            if let ObjectUpdateAction::AvatarObject(action) = action {
+                                addr.do_send(AddObjectToAvatar(action));
+                            }
                         }
-                    };
-                    if let ObjectUpdateAction::Render(mut action) = action {
-                        action.download = None;
-                        addr.do_send(RenderObjectMessage(action));
-                    }
+                        // if not, build it as a regular mesh object.
+                        else {
+                            let action = match handle_mesh_object(
+                                cache,
+                                &msg_data,
+                                &dirs,
+                                lod_bytes.into(),
+                                tier,
+                                skin,
+                                texture_paths.as_ref().clone(),
+                                material_paths.as_ref().clone(),
+                            )
+                            .await
+                            {
+                                Ok(a) => a,
+                                Err(e) => {
+                                    error!("Mesh object processing failed: {e:?}");
+                                    return;
+                                }
+                            };
+                            if let ObjectUpdateAction::Render(action) = action {
+                                addr.do_send(RenderObjectMessage(action));
+                            }
+                        }
+                    });
                 }
             }
             .into_actor(self),
@@ -288,8 +414,12 @@ impl Handler<ParametricPrimObjectUpdate> for SessionActor {
                     error!("Failed to cache object update: {err}");
                 }
 
-                let texture_future = face_textures_or_fallback(&addr, &msg.0.texture);
-                let materials_future = face_pbr_materials(&addr, &msg.0.pbr_materials);
+                let hint = PriorityHint {
+                    object_position: Some(msg.0.object_info.position),
+                    dependency_boost: 0,
+                };
+                let texture_future = face_textures_or_fallback(&addr, &msg.0.texture, hint.clone());
+                let materials_future = face_pbr_materials(&addr, &msg.0.pbr_materials, hint);
                 let (texture_paths, material_paths) =
                     tokio::join!(texture_future, materials_future);
 
@@ -382,10 +512,17 @@ impl Handler<SculptObjectUpdate> for SessionActor {
                     error!("Failed to cache object update: {err}");
                 }
 
+                let hint = PriorityHint {
+                    object_position: Some(msg.0.object_info.position),
+                    dependency_boost: 0,
+                };
+
                 let sculpt_id = msg.0.data.texture_id;
-                let sculpt_future = resolve_asset(addr.clone(), AssetKey::Texture(sculpt_id));
-                let materials_future = face_pbr_materials(&addr, &msg.0.pbr_materials);
-                let face_textures_future = face_textures_or_fallback(&addr, &msg.0.texture);
+                let sculpt_future =
+                    resolve_asset(addr.clone(), AssetKey::Texture(sculpt_id), hint.clone());
+                let materials_future =
+                    face_pbr_materials(&addr, &msg.0.pbr_materials, hint.clone());
+                let face_textures_future = face_textures_or_fallback(&addr, &msg.0.texture, hint);
 
                 let (sculpt_result, texture_paths, material_paths) =
                     tokio::join!(sculpt_future, face_textures_future, materials_future);
@@ -569,7 +706,7 @@ impl Handler<GenerateMeshMessage> for SessionActor {
     fn handle(&mut self, msg: GenerateMeshMessage, ctx: &mut Self::Context) -> Self::Result {
         let cache = self.cache.clone();
         let addr = ctx.address();
-        let downloads = self.downloads.clone();
+        let queue = self.asset_queue.clone();
         ctx.spawn(
             async move {
                 match mesh_from_json(cache, msg.0).await {
@@ -579,12 +716,6 @@ impl Handler<GenerateMeshMessage> for SessionActor {
                                 error!("Generated mesh has no mesh path");
                                 return;
                             };
-
-                            let mut downloads = downloads.lock().await;
-
-                            if let Some(tx) = downloads.remove(&AssetKey::Mesh(action.asset_id)) {
-                                let _ = tx.send(DownloadState::Complete(mesh_path));
-                            }
 
                             addr.do_send(RenderObjectMessage(action));
                         }
@@ -650,6 +781,7 @@ impl Handler<RenderObjectMessage> for SessionActor {
                 scene_id: Some(msg.object.local_id),
                 path: mesh_path,
                 mesh_type: MeshType::Object,
+                level_of_detail: msg.level_of_detail,
                 full_id: Some(msg.object.full_id),
             }),
         });
@@ -700,6 +832,7 @@ impl Handler<RenderBlankMeshMessage> for SessionActor {
             object: msg.object,
             retry_count: 0,
             download: None,
+            level_of_detail: LodTier::High,
         }));
     }
 }
@@ -875,399 +1008,4 @@ fn reschedule_orphan(
         }
     }
     println!("Rescheduled orphan {orphan_id}");
-}
-
-/// Resolves an asset key to a filesystem path
-/// This sends a [GetAsset] to the session actor, and waits until it returns.
-/// Three things can happen
-///
-/// - The asset is already cached: the actor responds with
-///   [`AssetRequest::Ready`] and the path is returned immediately.
-/// - The asset must be downloaded: the actor responds with
-///   [`AssetRequest::Pending`], carrying a watch receiver that reports
-///   progress. This function then awaits that receiver until it reaches
-///   [`DownloadState::Complete`] or [`DownloadState::Failed`].
-///
-/// TODO: Errors need to be handled correctly and not return a string
-/// # Errors
-/// - If the download fails, it returns an error string.
-pub async fn resolve_asset(addr: Addr<SessionActor>, key: AssetKey) -> Result<PathBuf, String> {
-    let request = addr
-        .send(GetAsset(key))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-
-    match request {
-        AssetRequest::Ready(path) => Ok(path),
-
-        AssetRequest::Pending(mut rx) => loop {
-            match rx.borrow_and_update().clone() {
-                DownloadState::Complete(path) => return Ok(path),
-
-                DownloadState::Failed(error) => {
-                    return Err(error);
-                }
-
-                DownloadState::Downloading => {}
-            }
-
-            if rx.changed().await.is_err() {
-                return Err("Asset download channel closed".into());
-            }
-        },
-    }
-}
-
-/// the values an assetrequest can return.
-/// Assets can either be ready, or pending.
-enum AssetRequest {
-    /// the path to the asset on disk
-    Ready(PathBuf),
-    /// the receiver of the download
-    Pending(watch::Receiver<DownloadState>),
-}
-
-/// Message for retrieving assets from the server
-///
-/// This orchestrates pending downloads for all asset objects. This is called and awaited by
-/// resolve_asset, which is itself called by any object update that requests an object.
-/// This is responsible for
-/// - checking the disk to see if the asset is already there,
-/// - if the object is not there, subscribe to an existing download, or trigger a new one.
-///
-/// # Causes
-/// [`resolve_asset`] function
-///
-/// # Effects
-/// [`DownloadAsset`]
-#[derive(Message)]
-#[rtype(result = "Result<AssetRequest, String>")]
-struct GetAsset(AssetKey);
-impl Handler<GetAsset> for SessionActor {
-    type Result = ResponseFuture<Result<AssetRequest, String>>;
-
-    fn handle(&mut self, msg: GetAsset, ctx: &mut Self::Context) -> Self::Result {
-        if self.permanent_failures.contains(&msg.0) {
-            return Box::pin(async { Err("Asset is in permanent failures list".to_string()) });
-        }
-
-        let downloads = self.downloads.clone();
-        let addr = ctx.address();
-
-        let dirs = self.session_context.dirs.clone();
-        let asset_key = msg.0.clone();
-
-        Box::pin(async move {
-            let asset_path = match asset_key {
-                AssetKey::Mesh(mesh_id) => {
-                    let object_id = ObjectId(mesh_id);
-
-                    dirs.ensure_object_dir(object_id)
-                        .map_err(|e| e.to_string())?;
-
-                    dirs.object_mesh_file(object_id)
-                }
-                AssetKey::Texture(texture_id) => {
-                    dirs.ensure_textures_dir()
-                        .map_err(|e| DownloadError::FileSystemError { error: e }.to_string())?;
-
-                    dirs.texture_file(texture_id)
-                }
-                AssetKey::Material(material_id) => {
-                    dirs.ensure_materials_dir()
-                        .map_err(|e| DownloadError::FileSystemError { error: e }.to_string())?;
-
-                    dirs.material_file(material_id)
-                }
-            };
-
-            // Already downloaded: return immediately.
-            if tokio::fs::try_exists(&asset_path)
-                .await
-                .map_err(|e| DownloadError::FileSystemError { error: e.into() }.to_string())?
-            {
-                return Ok(AssetRequest::Ready(asset_path));
-            }
-
-            // Subscribe to an existing download or claim a new one.
-            let (rx, start_download) = {
-                let mut downloads = downloads.lock().await;
-
-                if let Some(tx) = downloads.get(&msg.0) {
-                    (tx.subscribe(), false)
-                } else {
-                    let (tx, rx) = watch::channel(DownloadState::Downloading);
-
-                    downloads.insert(msg.0, tx);
-
-                    (rx, true)
-                }
-            };
-
-            // Start the download outside the registry lock.
-            if start_download {
-                addr.do_send(DownloadAsset {
-                    key: asset_key,
-                    retry_count: 0,
-                    asset_path,
-                });
-            }
-            Ok(AssetRequest::Pending(rx))
-        })
-    }
-}
-
-/// This handles the downloading of assets from the server
-///
-/// If the asset is not cached on the disk, this is what downloads it.
-/// This handles the retrying and handling errors.
-///
-/// # Causes
-/// [`GetAsset`]
-///
-/// # Side Effects
-/// [Storage: Filesystem]
-#[derive(Message, Clone)]
-#[rtype(result = "()")]
-struct DownloadAsset {
-    /// the UUID and type of the asset to download
-    key: AssetKey,
-    /// how many retries this download has attempted
-    retry_count: u32,
-    /// the path where the asset will be written once downloaded
-    asset_path: PathBuf,
-}
-impl AsMut<DownloadAsset> for DownloadAsset {
-    fn as_mut(&mut self) -> &mut DownloadAsset {
-        self
-    }
-}
-impl RetriableData for DownloadAsset {
-    fn retry_count(&self) -> u32 {
-        self.retry_count
-    }
-    fn inc_retry_count(&mut self) {
-        self.retry_count += 1
-    }
-}
-impl Handler<DownloadAsset> for SessionActor {
-    type Result = ResponseFuture<()>;
-    fn handle(&mut self, msg: DownloadAsset, ctx: &mut Self::Context) -> Self::Result {
-        let downloads = self.downloads.clone();
-        let client = self.http_client.clone();
-        let rate_limiter = self.rate_limiter.clone();
-        let addr = ctx.address();
-
-        let endpoint = self.session.as_ref().and_then(|session| {
-            session
-                .capability_urls
-                .get(&Capability::ViewerAsset)
-                .cloned()
-        });
-        let http_client = self.http_client.clone();
-
-        Box::pin(async move {
-            let Some(endpoint) = endpoint else {
-                addr.do_send(RetryMessage {
-                    message: msg.clone(),
-                    info_message: "ViewerAsset not ready; retrying download".to_string(),
-                    network_overloaded: false,
-                });
-                return;
-            };
-            let Some(tx) = downloads.lock().await.get(&msg.key).cloned() else {
-                return;
-            };
-
-            match async {
-                match msg.key {
-                    AssetKey::Mesh(mesh_id) => {
-                        download_mesh(
-                            mesh_id,
-                            &endpoint,
-                            &msg.asset_path,
-                            http_client,
-                            rate_limiter,
-                        )
-                        .await?;
-                    }
-                    AssetKey::Texture(texture_id) => {
-                        download_texture(
-                            texture_id,
-                            &endpoint,
-                            &msg.asset_path,
-                            client,
-                            rate_limiter,
-                        )
-                        .await?;
-                    }
-                    AssetKey::Material(material_id) => {
-                        // Download and cache the raw LLSD material.
-                        download_material(
-                            material_id,
-                            &endpoint,
-                            &msg.asset_path,
-                            client.clone(),
-                            rate_limiter.clone(),
-                        )
-                        .await?;
-
-                        // Material objects can contain their own textures which need to be
-                        // downloaded seperately.
-                        // Read the material, and await its texture downloads before continuing
-                        let bytes = tokio::fs::read(&msg.asset_path).await?;
-                        let material_data = serde_llsd_benthic::auto_from_bytes(&bytes)?;
-                        let material = PBRMaterial::from_llsd(material_data)?;
-
-                        let texture_ids: HashSet<Uuid> = material
-                            .image_uris()
-                            .filter_map(|uri| Uuid::parse_str(uri).ok())
-                            .collect();
-
-                        let futures = texture_ids.into_iter().map(|texture_id| {
-                            let addr = addr.clone();
-
-                            async move { resolve_asset(addr, AssetKey::Texture(texture_id)).await }
-                        });
-
-                        for result in join_all(futures).await {
-                            result.map_err(DownloadError::DependencyFailure)?;
-                        }
-                    }
-                }
-                Ok::<PathBuf, DownloadError>(msg.asset_path.clone())
-            }
-            .await
-            {
-                Ok(path) => {
-                    // if it has a path, then the download is complete
-                    tx.send_replace(DownloadState::Complete(path));
-                    downloads.lock().await.remove(&msg.key);
-                }
-                Err(
-                    e @ DownloadError::Retryable {
-                        network_overloaded, ..
-                    },
-                ) => {
-                    // if the error is retryable, re-trigger this download
-                    addr.do_send(RetryMessage {
-                        message: msg.clone(),
-                        info_message: format!("download failed: {e}. Retrying..."),
-                        network_overloaded,
-                    });
-                }
-                // if the error is not retryable, set the download state to failed
-                Err(e) => {
-                    error!("{} download failed permanently: {e}", msg.key);
-                    addr.do_send(RegisterPermanentFailure(msg.key.clone()));
-
-                    tx.send_replace(DownloadState::Failed(e.to_string()));
-
-                    downloads.lock().await.remove(&msg.key);
-                }
-            }
-        })
-    }
-}
-
-/// Simple wrapper function to mark an object as permanently failed
-///
-/// This prevents re-requests of objects that will never resolve, such as 404s.
-/// If a permanent download failure is recorded, this is triggered to add it to the list of failures
-/// that should not be reattempted.
-///
-/// # Causes
-/// [`DownloadAsset`]
-#[derive(Message, Clone)]
-#[rtype(result = "()")]
-struct RegisterPermanentFailure(AssetKey);
-impl Handler<RegisterPermanentFailure> for SessionActor {
-    type Result = ();
-    fn handle(&mut self, msg: RegisterPermanentFailure, _ctx: &mut Self::Context) -> Self::Result {
-        self.permanent_failures.insert(msg.0);
-    }
-}
-
-async fn face_textures_or_fallback(
-    addr: &Addr<SessionActor>,
-    textures: &Option<TextureEntries>,
-) -> HashMap<u32, PathBuf> {
-    let Some(textures) = textures else {
-        return HashMap::from([(u32::MAX, default_texture_path())]);
-    };
-
-    let mut entries = Vec::with_capacity(textures.faces.len() + 1);
-
-    // Default texture.
-    entries.push((u32::MAX, textures.default.texture_id));
-
-    // Per-face overrides.
-    entries.extend(
-        textures
-            .faces
-            .iter()
-            .map(|(&face, entry)| (face, entry.texture_id)),
-    );
-
-    let futures = entries.into_iter().map(|(face, texture_id)| {
-        let addr = addr.clone();
-
-        async move {
-            let result = resolve_asset(addr, AssetKey::Texture(texture_id)).await;
-            (face, result)
-        }
-    });
-
-    let results = join_all(futures).await;
-    let mut paths = HashMap::new();
-
-    for (face, result) in results {
-        match result {
-            Ok(path) => {
-                paths.insert(face, path);
-            }
-            Err(_) => {
-                paths.insert(face, default_texture_path());
-            }
-        }
-    }
-
-    paths
-}
-
-async fn face_pbr_materials(
-    addr: &Addr<SessionActor>,
-    materials: &Option<MaterialsData>,
-) -> HashMap<u32, PathBuf> {
-    let Some(materials) = materials else {
-        return HashMap::new();
-    };
-    let futures = materials.faces.iter().map(|(face, material_id)| {
-        let addr = addr.clone();
-        let face = *face;
-        let material_id = *material_id;
-
-        async move {
-            let result = resolve_asset(addr, AssetKey::Material(material_id)).await;
-            (face as u32, result)
-        }
-    });
-
-    let results = join_all(futures).await;
-    let mut paths = HashMap::new();
-
-    for (face, result) in results {
-        match result {
-            Ok(path) => {
-                paths.insert(face, path);
-            }
-            Err(e) => {
-                error!("Texture download failed for face {face}: {e}");
-                paths.insert(face, default_texture_path());
-            }
-        }
-    }
-
-    paths
 }

@@ -1,8 +1,8 @@
-use awc::error::PayloadError;
 use benthic_protocol::errors::ProtocolSessionError;
 use metaverse_mesh::errors::MetaverseMeshError;
 use metaverse_messages::{errors::ParseError, http::capabilities::Capability};
 use metaverse_store::errors::InventoryError;
+use std::error::Error;
 use uuid::Uuid;
 
 use crate::errors;
@@ -143,10 +143,6 @@ pub enum DownloadError {
     #[error("ImageError:")]
     ImageError(#[from] image::ImageError),
 
-    /// An error with the payload
-    #[error("PayloadError:")]
-    PayloadError(#[from] PayloadError),
-
     /// Objects that fail to download but should be retried get handled as a Retryable download error.
     #[error("Retryable Error: {error}")]
     Retryable {
@@ -165,15 +161,15 @@ pub enum DownloadError {
     Unrecoverable {
         #[source]
         /// the error that cannot be retried
-        error: awc::error::SendRequestError,
+        error: reqwest::Error,
     },
 
     /// Send request error
     #[error("Object download failed: {error}")]
     ObjectError {
         #[source]
-        /// AWC error that failed
-        error: awc::error::SendRequestError,
+        /// reqwest error that failed
+        error: reqwest::Error,
     },
 
     /// Textures that fail to download get handled as Retryable or Unrecoverable.
@@ -211,30 +207,32 @@ pub enum DownloadError {
 /// This converts SendRequestErrors to REtryable or Unrecoverable errors.
 /// If it is a connect error, or a timeout error, it is retryable. re-queue, and try again.
 /// If it is any other kind of error, it is unrecoverable.
-impl From<awc::error::SendRequestError> for DownloadError {
-    fn from(error: awc::error::SendRequestError) -> Self {
-        match &error {
-            awc::error::SendRequestError::Connect(connect_error) => {
-                // this appears when the network is flooded.
-                // these retries should be handled differently.
-                let network_overloaded = matches!(
-                    connect_error,
-                    awc::error::ConnectError::Io(io_error)
-                        if io_error.kind() == std::io::ErrorKind::HostUnreachable
-                );
-
-                DownloadError::Retryable {
-                    error: Box::new(DownloadError::ObjectError { error }),
-                    network_overloaded,
+impl From<reqwest::Error> for DownloadError {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_connect() {
+            // this appears when the network is flooded.
+            // these retries should be handled differently.
+            let mut network_overloaded = false;
+            let mut source: Option<&(dyn std::error::Error + 'static)> = error.source();
+            while let Some(e) = source {
+                if let Some(io) = e.downcast_ref::<std::io::Error>() {
+                    network_overloaded = io.kind() == std::io::ErrorKind::HostUnreachable;
+                    break;
                 }
+                source = e.source();
             }
 
-            awc::error::SendRequestError::Timeout => DownloadError::Retryable {
+            DownloadError::Retryable {
+                error: Box::new(DownloadError::ObjectError { error }),
+                network_overloaded,
+            }
+        } else if error.is_timeout() {
+            DownloadError::Retryable {
                 error: Box::new(DownloadError::ObjectError { error }),
                 network_overloaded: false,
-            },
-
-            _ => DownloadError::Unrecoverable { error },
+            }
+        } else {
+            DownloadError::Unrecoverable { error }
         }
     }
 }

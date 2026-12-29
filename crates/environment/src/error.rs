@@ -1,4 +1,3 @@
-use awc::error::{PayloadError, SendRequestError};
 use benthic_protocol::errors::ProtocolSessionError;
 use bitreader::BitReaderError;
 use metaverse_messages::errors::ParseError;
@@ -42,12 +41,8 @@ pub enum SimTimeError {
     CapNotPresent {},
 
     /// Failed to send the HTTP request.
-    #[error("awc send request error: {0}")]
-    SendRequest(#[from] SendRequestError),
-
-    /// Failed to read or decode the HTTP response payload.
-    #[error("awc payload error: {0}")]
-    PayloadError(#[from] PayloadError),
+    #[error("reqwest send request error: {0}")]
+    Request(#[from] reqwest::Error),
 
     /// Failed to parse the simulator time response.
     #[error("parse error: {0}")]

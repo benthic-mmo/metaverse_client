@@ -1,7 +1,10 @@
-use benthic_protocol::session::storage::{AgentId, BenthicDirs, CacheDir, ObjectId, write_json};
+use benthic_protocol::session::{
+    storage::{AgentId, BenthicDirs, CacheDir, ObjectId, write_json},
+    types::LodTier,
+};
 use bytes::Bytes;
 use metaverse_mesh::mesh::generate::generate_object_mesh;
-use metaverse_messages::http::mesh::Mesh;
+use metaverse_messages::http::mesh::{Mesh, MeshAssembly, MeshGeometry, Skin};
 use metaverse_store::initialize_sqlite::Cache;
 use std::{collections::HashMap, path::PathBuf};
 
@@ -33,18 +36,27 @@ pub async fn handle_mesh_object(
     cache: Cache,
     data: &MeshObjectData,
     dirs: &BenthicDirs,
-    mesh_bytes: Bytes,
+    lod_bytes: Bytes,
+    tier: LodTier,
+    skin: Option<Skin>,
     texture_paths: HashMap<u32, PathBuf>,
     material_paths: HashMap<u32, PathBuf>,
 ) -> Result<ObjectUpdateAction, MeshBuildError> {
-    let mesh = Mesh::from_bytes(&mesh_bytes)?;
+    let geometry = MeshGeometry::from_bytes(&lod_bytes, &skin)?;
+
+    let assembly = MeshAssembly {
+        asset_id: data.sculpt_id,
+        level_of_detail: tier,
+        skin,
+        physics: None, // TODO: download physics
+        geometry,
+        textures: texture_paths,
+        materials: material_paths,
+    };
 
     let render_object = create_mesh_render_object(
-        mesh,
+        &assembly,
         "name".to_string(),
-        texture_paths,
-        material_paths,
-        data.sculpt_id,
         &data.texture,
         &data.avatar_attachment,
         data.texture_animation.clone(),
@@ -52,8 +64,8 @@ pub async fn handle_mesh_object(
 
     let sculpt = ObjectId(data.sculpt_id);
     let base_dir = dirs.ensure_object_dir(sculpt)?;
-    let json_path = dirs.object_json(sculpt);
-    let gltf_path = dirs.object_high_gltf(sculpt);
+    let json_path = dirs.object_lod_json(sculpt, tier);
+    let gltf_path = dirs.object_lod_gltf(sculpt, tier);
 
     // cache render object on disk
     let json = serde_json::to_vec(&render_object)?;
@@ -86,6 +98,7 @@ pub async fn handle_mesh_object(
         object: data.object_info.clone(),
         retry_count: 0,
         download: None,
+        level_of_detail: tier,
     }))
 }
 
@@ -109,7 +122,9 @@ pub async fn handle_mesh_avatar_object(
     cache: Cache,
     data: &MeshObjectData,
     dirs: &BenthicDirs,
-    mesh_bytes: Bytes,
+    lod_bytes: Bytes,
+    tier: LodTier,
+    skin: Option<Skin>,
     texture_paths: HashMap<u32, PathBuf>,
     material_paths: HashMap<u32, PathBuf>,
 ) -> Result<ObjectUpdateAction, MeshBuildError> {
@@ -117,14 +132,21 @@ pub async fn handle_mesh_avatar_object(
         return Err(MeshBuildError::EmptyAvatarData);
     };
 
-    let mesh = Mesh::from_bytes(&mesh_bytes)?;
+    let geometry = MeshGeometry::from_bytes(&lod_bytes, &skin)?;
+
+    let assembly = MeshAssembly {
+        asset_id: data.sculpt_id,
+        level_of_detail: tier,
+        skin,
+        physics: None, // TODO: download physics
+        geometry,
+        textures: texture_paths,
+        materials: material_paths,
+    };
 
     let render_object = create_mesh_render_object(
-        mesh,
+        &assembly,
         "name".to_string(),
-        texture_paths,
-        material_paths,
-        data.sculpt_id,
         &data.texture,
         &data.avatar_attachment,
         data.texture_animation.clone(),
@@ -199,5 +221,6 @@ pub async fn mesh_from_json(
         object: data.object,
         retry_count: 0,
         download: None,
+        level_of_detail: LodTier::High,
     }))
 }

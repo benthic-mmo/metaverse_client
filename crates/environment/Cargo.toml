@@ -24,7 +24,7 @@ once_cell.workspace = true
 uuid.workspace = true 
 image.workspace = true 
 thiserror.workspace = true 
-awc.workspace = true
+reqwest.workspace = true
 rgb.workspace = true
 
 

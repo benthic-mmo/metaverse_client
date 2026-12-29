@@ -40,6 +40,8 @@ pub mod transport;
 /// Handles messages for interactions with the UI
 pub mod ui_interactions;
 
+pub mod download_queue;
+
 use glam::Quat;
 /// Global constant coordinate conversion.
 /// this converts the y-up opensim space into z-up benthic space.

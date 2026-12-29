@@ -7,7 +7,7 @@ use benthic_protocol::{
     objects::types::{ObjectInstanceInfo, TextureAnimation},
     session::{
         storage::{BenthicDirs, ObjectId},
-        types::DownloadState,
+        types::{DownloadState, LodTier},
     },
 };
 use glam::Vec3;
@@ -61,6 +61,7 @@ pub struct RenderMeshData {
     pub asset_id: Uuid,
     /// Number of downlod attempts made so far
     pub retry_count: u32,
+    pub level_of_detail: LodTier,
     /// Receiver for the asset's download state, if it is in progress.
     pub download: Option<Vec<watch::Receiver<DownloadState>>>,
 }
@@ -125,20 +126,29 @@ pub async fn object_update_cached(
             .check_cache(object.id, object.crc, region_id.clone())
             .await
         {
-            Ok((asset_id, json_path, glb, generator_object)) => {
+            Ok((asset_id, json_path, _glb, generator_object)) => {
                 let base_dir = dirs.ensure_object_dir(ObjectId(asset_id))?;
-                if let Some(mesh_path) = glb {
-                    cache_results.push(ObjectUpdateAction::Render(RenderMeshData {
-                        mesh_path: Some(mesh_path),
-                        base_dir,
-                        asset_id,
-                        object: generator_object,
-                        retry_count: 0,
-                        download: None,
-                    }));
-                } else {
+
+                let mut any_tier = false;
+                for tier in LodTier::ALL {
+                    let gltf = dirs.object_lod_gltf(ObjectId(asset_id), tier);
+                    if tokio::fs::try_exists(&gltf).await.unwrap_or(false) {
+                        any_tier = true;
+                        cache_results.push(ObjectUpdateAction::Render(RenderMeshData {
+                            mesh_path: Some(gltf),
+                            base_dir: base_dir.clone(),
+                            asset_id,
+                            object: generator_object.clone(),
+                            retry_count: 0,
+                            download: None,
+                            level_of_detail: tier,
+                        }));
+                    }
+                }
+
+                if !any_tier {
                     warn!(
-                        "Generated mesh file {:?} not found. Generating now.",
+                        "No LOD glTFs found for {:?}; regenerating from JSON",
                         asset_id
                     );
                     cache_results.push(ObjectUpdateAction::GenerateFromRenderObject(
