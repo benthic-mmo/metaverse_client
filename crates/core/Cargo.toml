@@ -42,6 +42,8 @@ image.workspace = true
 rand = "0.10.3"
 futures = "0.3.34"
 libc = "0.2.191"
+priority-queue = "2.7.0"
+reqwest.workspace = true
 [dependencies.uuid]
 workspace=true
 features = [

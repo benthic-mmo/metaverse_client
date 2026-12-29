@@ -96,6 +96,9 @@ pub enum ParseError {
         source: anyhow::Error,
     },
 
+    #[error("benthic_llsd failed to parse: {0}")]
+    LLSDBenthicParseError(#[from] serde_llsd_benthic::errors::ParseError),
+
     /// Packet is not recognized by benthic, identified by ID and Frequency
     #[error("Unknown Packet ID: {id}, frequency: {frequency}")]
     UnknownPacket {

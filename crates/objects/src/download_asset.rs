@@ -1,12 +1,13 @@
 use crate::errors::DownloadError;
-use awc::Client;
 use benthic_default_asset_converter::default_texture_path;
 use benthic_protocol::session::rate_limiter::RateLimiter;
 use benthic_protocol::session::storage::{BenthicDirs, cache_enabled};
+use benthic_protocol::session::types::{BlockSpan, LodTier};
 use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba};
 use jpeg2k::{Image, ImagePixelData};
 use metaverse_messages::utils::object_types::ObjectType;
 use metaverse_messages::utils::texture_entry::TextureEntries;
+use reqwest::{Client, StatusCode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,8 +33,9 @@ pub async fn download_asset(
     asset_type: String,
     asset_id: Uuid,
     server_endpoint: &str,
-    client: Client,
+    client: reqwest::Client,
     rate_limiter: Arc<RateLimiter>,
+    range: Option<BlockSpan>,
 ) -> Result<bytes::Bytes, DownloadError> {
     rate_limiter.acquire().await;
 
@@ -43,14 +45,23 @@ pub async fn download_asset(
         asset_type,
         asset_id
     );
-    let mut response = client.get(&url).send().await?;
 
+    let mut req = client.get(&url);
+    if let Some(r) = range
+        && let Some(header) = r.header_value()
+    {
+        req = req.header("Range", header);
+    }
+
+    let response = req.send().await?;
     let status = response.status();
 
-    if status == awc::http::StatusCode::NOT_FOUND {
+    if status == reqwest::StatusCode::NOT_FOUND {
         return Err(DownloadError::NotFound { url });
     }
 
+    // 200 = server ignored Range and sent the whole body; 206 = server
+    // honored Range. Anything else non-2xx is an error.
     if !status.is_success() {
         return Err(DownloadError::HttpStatus {
             status: status.as_u16(),
@@ -58,7 +69,7 @@ pub async fn download_asset(
         });
     }
 
-    let body = response.body().await?;
+    let body = response.bytes().await?;
 
     if body.is_empty() {
         return Err(DownloadError::EmptyBody {
@@ -68,7 +79,93 @@ pub async fn download_asset(
         });
     }
 
+    // If the server returned 200 (ignored Range), slice client-side.
+    // If 206, the server already sliced — return as-is.
+    if let Some(r) = range {
+        if status == reqwest::StatusCode::OK {
+            let sliced = r.slice(&body);
+            if sliced.len() != r.size {
+                return Err(DownloadError::EmptyBody {
+                    status: status.as_u16(),
+                    url,
+                    headers: vec![],
+                });
+            }
+            return Ok(bytes::Bytes::copy_from_slice(sliced));
+        }
+    }
+
     Ok(body)
+}
+
+pub async fn download_mesh_manifest(
+    asset_id: Uuid,
+    server_endpoint: &str,
+    out_path: &PathBuf,
+    client: reqwest::Client,
+    rate_limiter: Arc<RateLimiter>,
+) -> Result<(), DownloadError> {
+    // retrieve just the first 4kb of the data to retrieve the manifest
+    let bytes = download_asset(
+        ObjectType::Mesh.to_string(),
+        asset_id,
+        server_endpoint,
+        client,
+        rate_limiter,
+        Some(BlockSpan {
+            offset: 0,
+            size: 4096,
+        }),
+    )
+    .await?;
+
+    tokio::fs::write(&out_path, bytes).await?;
+    Ok(())
+}
+
+pub async fn download_mesh_skin(
+    asset_id: Uuid,
+    span: BlockSpan,
+    server_endpoint: &str,
+    out_path: &PathBuf,
+    client: Client,
+    rate_limiter: Arc<RateLimiter>,
+) -> Result<(), DownloadError> {
+    let bytes = download_asset(
+        ObjectType::Mesh.to_string(),
+        asset_id,
+        server_endpoint,
+        client,
+        rate_limiter,
+        Some(span),
+    )
+    .await?;
+
+    tokio::fs::write(&out_path, bytes).await?;
+    Ok(())
+}
+
+pub async fn download_mesh_lod(
+    asset_id: Uuid,
+    tier: LodTier,
+    span: BlockSpan,
+    server_endpoint: &str,
+    out_path: &PathBuf,
+    client: Client,
+    rate_limiter: Arc<RateLimiter>,
+) -> Result<(), DownloadError> {
+    let bytes = download_asset(
+        ObjectType::Mesh.to_string(),
+        asset_id,
+        server_endpoint,
+        client,
+        rate_limiter,
+        Some(span),
+    )
+    .await?;
+
+    tokio::fs::write(&out_path, bytes).await?;
+    Ok(())
 }
 
 /// Downloads a mesh and writes the raw bytes to disk
@@ -98,6 +195,7 @@ pub async fn download_mesh(
         server_endpoint,
         client,
         rate_limiter,
+        None,
     )
     .await?;
 
@@ -132,6 +230,7 @@ pub async fn download_material(
         server_endpoint,
         client,
         rate_limiter,
+        None,
     )
     .await?;
 
@@ -166,6 +265,7 @@ pub async fn download_object(
         server_endpoint,
         client,
         rate_limiter,
+        None,
     )
     .await?;
 
@@ -206,6 +306,7 @@ pub async fn download_texture(
         server_endpoint,
         client,
         rate_limiter,
+        None,
     )
     .await?;
     let img = Image::from_bytes(tex)?;

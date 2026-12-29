@@ -4,6 +4,7 @@ use crate::plugin::Sockets;
 use benthic_protocol::messages::{
     simulator::orphan_objects::OrphanedObject, ui_protocol::UIResponse,
 };
+use benthic_protocol::session::types::LodTier;
 use bevy::asset::io::AssetSourceId;
 use bevy::asset::{AssetPath, LoadState, RecursiveDependencyLoadState};
 use bevy::platform::collections::HashMap;
@@ -24,6 +25,8 @@ pub struct ObjectData {
     pub position: Vec3,
     pub rotation: Quat,
     pub parent: Option<u32>,
+    pub lods: HashMap<LodTier, Entity>,
+    pub active: Option<LodTier>,
 }
 
 const MAX_IN_FLIGHT: usize = 3;
@@ -74,6 +77,7 @@ pub fn handle_mesh_update(
     mut ev_mesh_update: MessageReader<MeshUpdateEvent>,
     mut commands: Commands,
     mut scene_id_map: ResMut<SceneIDMap>,
+    mut objects: Query<&mut ObjectData>,
 ) {
     let mut received = 0;
 
@@ -81,6 +85,7 @@ pub fn handle_mesh_update(
         received += 1;
         let object = &renderable.value;
         let object_id = object.full_id.unwrap_or(Uuid::nil());
+        let tier = object.level_of_detail;
 
         let scale = if object.scale.abs_diff_eq(Vec3::ZERO, f32::EPSILON) {
             Vec3::ONE
@@ -88,71 +93,109 @@ pub fn handle_mesh_update(
             object.scale
         };
 
-        // Spawn a new mesh child for every object instance.
+        // Spawn this tier's mesh child once, regardless of new vs. existing root.
         let mesh_child = commands
             .spawn((
                 Transform::from_scale(scale),
-                Visibility::Visible,
-                Name::new("Mesh"),
+                Visibility::Hidden,
+                Name::new(format!("Mesh {:?}", tier)),
             ))
             .id();
 
-        let mut entity_commands = commands.spawn((
-            Transform {
-                translation: object.position,
-                rotation: object.rotation,
-                scale: Vec3::ONE,
-            },
-            Visibility::Visible,
-            Name::new("SceneRoot"),
-            Pickable::default(),
-            ObjectData {
-                id: object_id,
-                scene_id: object.scene_id,
-                scale,
-                position: object.position,
-                rotation: object.rotation,
-                parent: object.parent,
-            },
-        ));
+        // Reuse the existing root for this object, or spawn a new one.
+        let (root_entity, is_new) = match scene_id_map.spawned.get(&object_id) {
+            Some(&entity) => (entity, false),
+            None => {
+                let entity = commands
+                    .spawn((
+                        Transform {
+                            translation: object.position,
+                            rotation: object.rotation,
+                            scale: Vec3::ONE,
+                        },
+                        Visibility::Visible,
+                        Name::new("SceneRoot"),
+                        Pickable::default(),
+                        ObjectData {
+                            id: object_id,
+                            scene_id: object.scene_id,
+                            scale,
+                            position: object.position,
+                            rotation: object.rotation,
+                            parent: object.parent,
+                            lods: HashMap::from([(tier, mesh_child)]),
+                            active: Some(tier),
+                        },
+                    ))
+                    .id();
 
-        entity_commands.add_child(mesh_child);
-        let entity = entity_commands.id();
+                scene_id_map.spawned.insert(object_id, entity);
+                // New root: this tier is active, show its mesh child.
+                commands.entity(mesh_child).insert(Visibility::Visible);
+                (entity, true)
+            }
+        };
 
-        // Queue the mesh load; multiple instances can share the same path.
+        commands.entity(root_entity).add_child(mesh_child);
+
+        // Existing root: insert the tier and swap active if higher detail.
+        if !is_new {
+            if let Ok(mut data) = objects.get_mut(root_entity) {
+                data.lods.insert(tier, mesh_child);
+
+                let should_activate = match data.active {
+                    None => true,
+                    Some(current) => tier.weight() < current.weight(),
+                };
+
+                if should_activate {
+                    let previous = data.active.replace(tier);
+                    if let Some(prev_tier) = previous
+                        && let Some(&prev_entity) = data.lods.get(&prev_tier)
+                    {
+                        commands.entity(prev_entity).insert(Visibility::Hidden);
+                    }
+                    commands.entity(mesh_child).insert(Visibility::Visible);
+                }
+            }
+        }
+
+        // Queue the load.
         scene_id_map.load_queue.push_back(QueuedLoad {
             path: object.path.to_string_lossy().into_owned(),
             mesh_child,
         });
 
-        let Some(scene_id) = object.scene_id else {
-            continue;
-        };
+        // Parenting / scene_id registration only on first arrival.
+        if is_new {
+            let Some(scene_id) = object.scene_id else {
+                continue;
+            };
+            scene_id_map.entities.insert(scene_id, root_entity);
 
-        scene_id_map.entities.insert(scene_id, entity);
-
-        if let Some(parent_id) = object.parent
-            && parent_id != 0
-        {
-            if let Some(&parent_entity) = scene_id_map.entities.get(&parent_id) {
-                commands.entity(entity).insert(ChildOf(parent_entity));
-            } else {
-                scene_id_map
-                    .pending_children
-                    .entry(parent_id)
-                    .or_default()
-                    .push(PendingChild {
-                        entity,
-                        scene_id,
-                        since: Instant::now(),
-                        last_reported: None,
-                    });
+            if let Some(parent_id) = object.parent
+                && parent_id != 0
+            {
+                if let Some(&parent_entity) = scene_id_map.entities.get(&parent_id) {
+                    commands.entity(root_entity).insert(ChildOf(parent_entity));
+                } else {
+                    scene_id_map
+                        .pending_children
+                        .entry(parent_id)
+                        .or_default()
+                        .push(PendingChild {
+                            entity: root_entity,
+                            scene_id,
+                            since: Instant::now(),
+                            last_reported: None,
+                        });
+                }
             }
-        }
 
-        if let Some(children) = scene_id_map.pending_children.remove(&scene_id) {
-            for child in children {
-                commands.entity(child.entity).insert(ChildOf(entity));
+            if let Some(children) = scene_id_map.pending_children.remove(&scene_id) {
+                for child in children {
+                    commands.entity(child.entity).insert(ChildOf(root_entity));
+                }
             }
         }
     }

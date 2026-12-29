@@ -25,8 +25,7 @@ use std::sync::Arc;
 use tokio::net::UdpSocket;
 use uuid::Uuid;
 
-/// Start
-/// _udp_read is for reading packets coming from the external server
+/// Start_udp_read is for reading packets coming from the external server
 pub async fn start_udp_read(
     sock: Arc<UdpSocket>,
     interaction_address: Addr<InteractionActor>,

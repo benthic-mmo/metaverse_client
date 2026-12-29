@@ -1,4 +1,4 @@
-use crate::errors::ProtocolSessionError;
+use crate::{errors::ProtocolSessionError, session::types::LodTier};
 use serde::Serialize;
 use std::{
     fs::File,
@@ -128,6 +128,21 @@ impl BenthicDirs {
         self.agent_object_file(agent, object, "gltf")
     }
 
+    pub fn agent_object_lod_gltf(
+        &self,
+        agent: AgentId,
+        object: ObjectId,
+        tier: LodTier,
+    ) -> PathBuf {
+        let tier_key = match tier {
+            LodTier::Lowest => "lowest",
+            LodTier::Low => "low",
+            LodTier::Medium => "medium",
+            LodTier::High => "high",
+        };
+        self.agent_object_file(agent, object, &format!("{tier_key}.gltf"))
+    }
+
     /// The agent's finalized gltf. This is the fully baked avatar.
     /// On disk: `~/.local/share/benthic/Avatars/<agent_id>/<agent_id>_high.gltf`
     pub fn agent_high_gltf(&self, agent: AgentId) -> PathBuf {
@@ -183,6 +198,59 @@ impl BenthicDirs {
     pub fn object_mesh_file(&self, sculpt: ObjectId) -> PathBuf {
         let id = sculpt.0;
         self.object_dir(sculpt).join(format!("{id}.mesh"))
+    }
+
+    /// The raw mesh manifest (first 4 KiB of the mesh)
+    /// On disk: `~/.local/share/benthic/Objects/<sculpt_id>/<sculpt_id>_manifest.mesh`
+    pub fn object_manifest_file(&self, sculpt: ObjectId) -> PathBuf {
+        let id = sculpt.0;
+        self.object_dir(sculpt).join(format!("{id}_manifest.mesh"))
+    }
+
+    /// The raw mesh skin data
+    /// On disk: `~/.local/share/benthic/Objects/<sculpt_id>/<sculpt_id>_skin.mesh`
+    pub fn object_skin_file(&self, sculpt: ObjectId) -> PathBuf {
+        let id = sculpt.0;
+        self.object_dir(sculpt).join(format!("{id}_skin.mesh"))
+    }
+
+    /// The raw LOD data for a given tier
+    /// On disk: `~/.local/share/benthic/Objects/<sculpt_id>/<sculpt_id>_<tier>.mesh`
+    pub fn object_lod_file(&self, sculpt: ObjectId, tier: LodTier) -> PathBuf {
+        let id = sculpt.0;
+        let tier_key = match tier {
+            LodTier::Lowest => "lowest",
+            LodTier::Low => "low",
+            LodTier::Medium => "medium",
+            LodTier::High => "high",
+        };
+        self.object_dir(sculpt)
+            .join(format!("{id}_{tier_key}.mesh"))
+    }
+    /// The generated gltf for a specific LOD tier
+    /// On disk: `~/.local/share/benthic/Objects/<sculpt_id>/<sculpt_id>_<tier>.gltf`
+    pub fn object_lod_gltf(&self, sculpt: ObjectId, tier: LodTier) -> PathBuf {
+        let id = sculpt.0;
+        let tier_key = match tier {
+            LodTier::Lowest => "lowest",
+            LodTier::Low => "low",
+            LodTier::Medium => "medium",
+            LodTier::High => "high",
+        };
+        self.object_dir(sculpt)
+            .join(format!("{id}_{tier_key}.gltf"))
+    }
+
+    pub fn object_lod_json(&self, sculpt: ObjectId, tier: LodTier) -> PathBuf {
+        let id = sculpt.0;
+        let tier_key = match tier {
+            LodTier::Lowest => "lowest",
+            LodTier::Low => "low",
+            LodTier::Medium => "medium",
+            LodTier::High => "high",
+        };
+        self.object_dir(sculpt)
+            .join(format!("{id}_{tier_key}.json"))
     }
 
     /// The location of the texture on disk, using the provided texture ID

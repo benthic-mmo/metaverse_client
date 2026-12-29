@@ -5,7 +5,7 @@ use metaverse_messages::errors::ParseError;
 pub enum CapabilityError {
     /// Capability send request failed
     #[error("Failed to send with SendRequestError: {0}")]
-    SendRequestError(#[from] awc::error::SendRequestError),
+    SendRequestError(#[from] reqwest::Error),
 
     /// Failed to retrieve body of capability request
     #[error("Failed to retrieve body: {0}")]

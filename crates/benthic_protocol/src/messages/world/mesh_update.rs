@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-use crate::messages::ui_protocol::UIMessage;
+use crate::{messages::ui_protocol::UIMessage, session::types::LodTier};
 
 /// this is the struct for sending mesh updates from the core to the UI.
 /// the path is the path to the generated gltf file, and the position is where to place it in the
@@ -24,6 +24,8 @@ pub struct MeshUpdate {
     pub position: Vec3,
     /// The type of mesh getting rendered. Land, Object, Avatar, etc.
     pub mesh_type: MeshType,
+
+    pub level_of_detail: LodTier,
     /// ID of the mesh. For agents, this will be the AgentID.
     pub full_id: Option<Uuid>,
 }

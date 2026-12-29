@@ -3,9 +3,9 @@ use crate::{
     errors::CapabilityError,
 };
 use actix::{AsyncContext, Handler, Message, WrapFuture};
-use awc::Client;
 use log::error;
 use metaverse_messages::http::capabilities::{Capability, CapabilityRequest};
+use reqwest::Client;
 use std::collections::HashMap;
 
 /// Message to request full capability urls from the esrver
@@ -76,14 +76,15 @@ impl Handler<SetCapabilityUrls> for SessionActor {
 async fn send_cap_request(
     seed_capability_url: String,
     capabilities: String,
-    client: Client,
+    client: reqwest::Client,
 ) -> Result<HashMap<Capability, String>, CapabilityError> {
     let body = client
         .post(seed_capability_url)
-        .insert_header(("Content-Type", "application/llsd+xml"))
-        .send_body(capabilities)
+        .header("Content-Type", "application/llsd+xml")
+        .body(capabilities)
+        .send()
         .await?
-        .body()
+        .bytes()
         .await?;
     Ok(CapabilityRequest::response_from_llsd(&body)?)
 }
