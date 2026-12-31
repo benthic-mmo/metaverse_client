@@ -153,7 +153,7 @@ pub struct OptimizationActor {
     /// Address to the main actor, for scheduling things there
     mailbox_addr: Addr<SessionActor>,
     /// Global session-wide context
-    session_context: Arc<SessionContext>,
+    pub session_context: Arc<SessionContext>,
 }
 impl OptimizationActor {
     /// Create a new optimization actor

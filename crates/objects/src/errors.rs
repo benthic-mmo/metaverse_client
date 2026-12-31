@@ -1,4 +1,5 @@
 use benthic_protocol::errors::ProtocolSessionError;
+use j2k::J2kError;
 use metaverse_mesh::errors::MetaverseMeshError;
 use metaverse_messages::{errors::ParseError, http::capabilities::Capability};
 use metaverse_store::errors::InventoryError;
@@ -54,6 +55,15 @@ pub enum MeshBuildError {
 /// Errors that can occur when downloading assets from the endpoint  
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
+    #[error("Optimization actor unavailable")]
+    OptimizerUnavailable,
+
+    #[error("Optimizer channel error: {error}")]
+    OptimizerChannelError { error: String },
+
+    #[error("Optimization failed: {error}")]
+    OptimizerFailed { error: String },
+
     /// KTXT2 encoding failed
     #[error("KTX encoding failed: {0}")]
     Ktx(#[from] ktx::ErrorCode),
@@ -137,7 +147,7 @@ pub enum DownloadError {
 
     /// A JPEG2000 failure
     #[error("Jpeg2k error:")]
-    Jpeg2kError(#[from] jpeg2k::error::Error),
+    Jpeg2kError(#[from] J2kError),
 
     /// An image failed to parse
     #[error("ImageError:")]

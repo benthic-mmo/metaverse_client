@@ -110,6 +110,10 @@ pub enum AssetKey {
     /// the download is of type Material, used for PBR materials
     Material(Uuid),
 
+    SculptTexture(Uuid),
+
+    TextureDiscardLevel(Uuid, u8, u8),
+
     MeshManifest(Uuid),
     MeshLod(Uuid, LodTier, BlockSpan),
     MeshSkin(Uuid, BlockSpan),
@@ -117,10 +121,16 @@ pub enum AssetKey {
 impl AssetKey {
     pub fn weight(&self) -> u32 {
         match self {
-            // Dependency classes — absolute, never beaten by proximity.
             AssetKey::MeshManifest(_) => 10_000,
             AssetKey::MeshSkin(_, _) => 9_000,
-
+            AssetKey::SculptTexture(_) => 100,
+            AssetKey::TextureDiscardLevel(_, level, total_levels) => {
+                let total = (*total_levels).max(1) as u32;
+                let l = (*level as u32).min(total);
+                let span = 60_u32;
+                let weight = 80 - (l * span) / total;
+                weight.max(20)
+            }
             AssetKey::MeshLod(_, LodTier::Lowest, _) => 100,
             AssetKey::MeshLod(_, LodTier::Low, _) => 70,
             AssetKey::MeshLod(_, LodTier::Medium, _) => 40,
