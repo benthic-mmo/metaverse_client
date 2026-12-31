@@ -71,6 +71,10 @@ impl BenthicDirs {
         self.root.join("Textures")
     }
 
+    pub fn sculpt_textures_root(&self) -> PathBuf {
+        self.root.join("SculptTextures")
+    }
+
     /// Retrieve the path to the cached material data
     /// On disk: `~/.local/share/benthic/Materials`
     pub fn materials_root(&self) -> PathBuf {
@@ -253,10 +257,15 @@ impl BenthicDirs {
             .join(format!("{id}_{tier_key}.json"))
     }
 
-    /// The location of the texture on disk, using the provided texture ID
-    /// On disk: `~/.local/share/benthic/Textures/<texture_id>.png`
-    pub fn texture_file(&self, texture_id: Uuid) -> PathBuf {
-        self.textures_root().join(format!("{texture_id}.png"))
+    pub fn ensure_sculpt_textures_dir(&self) -> Result<PathBuf, ProtocolSessionError> {
+        let dir = self.sculpt_textures_root();
+        ensure_dir(&dir)?;
+        Ok(dir)
+    }
+
+    pub fn sculpt_texture_file(&self, texture_id: Uuid) -> PathBuf {
+        self.sculpt_textures_root()
+            .join(format!("{texture_id}.png"))
     }
 
     /// Ensure the texture directory exists
@@ -265,6 +274,33 @@ impl BenthicDirs {
         let dir = self.textures_root();
         ensure_dir(&dir)?;
         Ok(dir)
+    }
+
+    pub fn ensure_texture_dir(&self, texture_id: Uuid) -> std::io::Result<()> {
+        std::fs::create_dir_all(self.texture_dir(texture_id))
+    }
+
+    pub fn texture_dir(&self, texture_id: Uuid) -> PathBuf {
+        self.textures_root().join(texture_id.to_string())
+    }
+
+    pub fn png_texture_file(&self, texture_id: Uuid, level: u8) -> PathBuf {
+        self.texture_dir(texture_id).join(format!("{level}.png"))
+    }
+
+    pub fn ktx2_texture_file(&self, texture_id: Uuid, level: u8) -> PathBuf {
+        self.texture_dir(texture_id).join(format!("{level}.ktx2"))
+    }
+
+    pub fn texture_cache_file(&self, texture_id: Uuid, level: u8) -> PathBuf {
+        self.texture_dir(texture_id)
+            .join(format!("{level}.ktxcache"))
+    }
+
+    /// The location of the texture on disk, using the provided texture ID
+    /// On disk: `~/.local/share/benthic/Textures/<texture_id>.png`
+    pub fn texture_file(&self, texture_id: Uuid) -> PathBuf {
+        self.textures_root().join(format!("{texture_id}.png"))
     }
 
     /// Ensure the materials directory exists
@@ -405,6 +441,7 @@ impl BenthicDirs {
             self.objects_root(),
             self.object_updates_root(),
             self.textures_root(),
+            self.sculpt_textures_root(),
             self.materials_root(),
             self.animations_root(),
             self.land_root(),

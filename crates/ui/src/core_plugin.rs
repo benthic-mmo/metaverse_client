@@ -11,6 +11,7 @@ use benthic_protocol::messages::ui_protocol::UIMessage;
 use benthic_protocol::messages::world::land_update::LandUpdate;
 use benthic_protocol::messages::world::mesh_update::MeshUpdate;
 use benthic_protocol::messages::world::skybox_update::SkyboxUpdate;
+use benthic_protocol::messages::world::texture_update::TextureUpdate;
 use benthic_protocol::messages::world::water_update::WaterUpdate;
 use bevy::app::App;
 use bevy::prelude::*;
@@ -45,6 +46,11 @@ pub struct WaterUpdateEvent {
 #[derive(Message)]
 pub struct MeshUpdateEvent {
     pub value: MeshUpdate,
+}
+
+#[derive(Message)]
+pub struct TextureUpdateEvent {
+    pub value: TextureUpdate,
 }
 
 #[derive(Message)]
@@ -87,6 +93,7 @@ impl Plugin for CorePlugin {
             .add_message::<CameraUpdateEvent>()
             .add_message::<CoarseLocationUpdateEvent>()
             .add_message::<MeshUpdateEvent>()
+            .add_message::<TextureUpdateEvent>()
             .add_message::<DisableSimulatorEvent>()
             .add_message::<SkyboxUpdateEvent>()
             .add_message::<WaterUpdateEvent>()
@@ -115,6 +122,7 @@ fn handle_queue(
     mut ev_animation_update: MessageWriter<AnimationEvent>,
     mut ev_inventory_update: MessageWriter<InventoryPopulateEvent>,
     mut ev_avatar_update: MessageWriter<AvatarUpdateEvent>,
+    mut ev_texture_update: MessageWriter<TextureUpdateEvent>,
 ) {
     // Check for events in the channel
     let receiver = event_channel.receiver.clone();
@@ -125,6 +133,11 @@ fn handle_queue(
             }
             UIMessage::MeshUpdate(mesh_update) => {
                 ev_mesh_update.write(MeshUpdateEvent { value: mesh_update });
+            }
+            UIMessage::TextureUpdate(texture_update) => {
+                ev_texture_update.write(TextureUpdateEvent {
+                    value: texture_update,
+                });
             }
             UIMessage::AvatarUpdate(avatar_update) => {
                 ev_avatar_update.write(AvatarUpdateEvent {

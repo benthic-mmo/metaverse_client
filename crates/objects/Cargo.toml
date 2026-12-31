@@ -32,6 +32,8 @@ serde.workspace = true
 bincode.workspace = true
 ktx-rs = "4.4.3"
 reqwest.workspace = true
+j2k = "0.15.1"
+actix.workspace = true
 
 [dev-dependencies]
 axum = "0.8"

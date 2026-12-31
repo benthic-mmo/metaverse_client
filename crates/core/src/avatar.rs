@@ -227,6 +227,10 @@ impl Handler<ProcessUserUpdate> for InteractionActor {
 
                 let agent = AgentId(agent_id);
                 let dirs = msg.dirs.clone();
+                if let Err(e) = dirs.ensure_agent_dir(agent) {
+                    log::error!("Failed to create agent directory: {e}");
+                    return;
+                }
 
                 let mut scenes = Vec::new();
                 for item in outfit_items {

@@ -44,6 +44,10 @@ futures = "0.3.34"
 libc = "0.2.191"
 priority-queue = "2.7.0"
 reqwest.workspace = true
+j2k = "0.15.1"
+ktx-rs = "4.4.4"
+postcard = { version = "1.1", features = ["alloc"] }
+png = "0.18.1"
 [dependencies.uuid]
 workspace=true
 features = [

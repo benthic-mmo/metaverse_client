@@ -15,7 +15,7 @@ use crate::{
         },
         world::{
             land_update::LandUpdate, mesh_update::MeshUpdate, skybox_update::SkyboxUpdate,
-            water_update::WaterUpdate,
+            texture_update::TextureUpdate, water_update::WaterUpdate,
         },
     },
 };
@@ -66,6 +66,8 @@ pub enum UIMessage {
     LoginResponse(LoginResponse),
     /// Custom MeshUpdate event for notifying the UI of a mesh to render
     MeshUpdate(MeshUpdate),
+
+    TextureUpdate(TextureUpdate),
     /// Custom SessionError event for notifying the UI of core errors
     Error(UiErrorMessage),
     /// Message for informing the core and UI of a server disconnect

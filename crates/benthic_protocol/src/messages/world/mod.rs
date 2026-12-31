@@ -6,3 +6,5 @@ pub mod mesh_update;
 pub mod skybox_update;
 /// UI message for updating water data
 pub mod water_update;
+
+pub mod texture_update;

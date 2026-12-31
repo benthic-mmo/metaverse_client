@@ -144,7 +144,7 @@ impl Handler<MeshObjectUpdate> for SessionActor {
                 }
 
                 // we know now that we have things we need to download.
-                // cache the object update in case something starts looking for it later
+                // cache the object update in case orphaned objects need to find it later
                 if let Err(err) = cache_object_update(
                     &cache.object,
                     CachedObjectUpdateType::Mesh(msg.0.clone()),
@@ -518,8 +518,11 @@ impl Handler<SculptObjectUpdate> for SessionActor {
                 };
 
                 let sculpt_id = msg.0.data.texture_id;
-                let sculpt_future =
-                    resolve_asset(addr.clone(), AssetKey::Texture(sculpt_id), hint.clone());
+                let sculpt_future = resolve_asset(
+                    addr.clone(),
+                    AssetKey::SculptTexture(sculpt_id),
+                    hint.clone(),
+                );
                 let materials_future =
                     face_pbr_materials(&addr, &msg.0.pbr_materials, hint.clone());
                 let face_textures_future = face_textures_or_fallback(&addr, &msg.0.texture, hint);
@@ -706,7 +709,6 @@ impl Handler<GenerateMeshMessage> for SessionActor {
     fn handle(&mut self, msg: GenerateMeshMessage, ctx: &mut Self::Context) -> Self::Result {
         let cache = self.cache.clone();
         let addr = ctx.address();
-        let queue = self.asset_queue.clone();
         ctx.spawn(
             async move {
                 match mesh_from_json(cache, msg.0).await {

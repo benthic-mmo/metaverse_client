@@ -1,4 +1,4 @@
-use crate::core_plugin::MeshUpdateEvent;
+use crate::core_plugin::{MeshUpdateEvent, TextureUpdateEvent};
 use crate::mesh::BenthicMeshPlugin;
 use crate::plugin::Sockets;
 use benthic_protocol::messages::{
@@ -69,6 +69,18 @@ impl Plugin for BenthicObjectPlugin {
         .add_systems(
             Update,
             (handle_mesh_update, drain_load_queue, check_orphaned_objects),
+        );
+    }
+}
+
+pub fn handle_texture_update(mut ev_texture_update: MessageReader<TextureUpdateEvent>) {
+    for event in ev_texture_update.read() {
+        let update = &event.value;
+        info!(
+            "Texture update: id={} level={} path={}",
+            update.texture_id,
+            update.level,
+            update.path.display()
         );
     }
 }
